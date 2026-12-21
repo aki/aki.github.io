@@ -32,21 +32,26 @@ pre{white-space:pre-wrap;word-break:break-all;background:#fafafa;border:1px soli
 </head>
 <body>
 <h1>电池数据图片识别</h1>
-<p class="hint">华为 SmartLi 屏幕照片，一图一行。选多张图片批量识别，红格是没识别出的，点格子可改。识别在手机/电脑浏览器本地完成，图片不上传。首次识别要下载中文识别包（约几 MB），稍等。</p>
+<p class="hint">华为 SmartLi 屏幕照片，一图一行。先填房间号（整批共用，自动带入每行首列），选多张图片批量识别，红格是没识别出的，点格子可改。核对后点「复制表格」，粘贴到 Excel/WPS 自动分列。识别在浏览器本地完成，图片不上传。首次识别要下载中文识别包（约几 MB），稍等。</p>
 <div id="drop">把图片拖到这里，或点下面按钮选择（也可直接粘贴图片）</div>
+<div class="bar">
+  <input id="room" type="text" placeholder="房间号，如 D16-B01-562R" autocomplete="off" style="font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;flex:1;min-width:180px">
+</div>
 <div class="bar">
   <label class="btn primary" for="files" style="color:#fff">选择图片</label>
   <input id="files" type="file" accept="image/*" multiple hidden>
   <button id="addRow" type="button">加一行</button>
   <button id="sortBtn" type="button">按柜号/模块号排序</button>
   <button id="clearBtn" type="button">清空</button>
-  <button id="xlsxBtn" type="button" class="primary">导出 Excel</button>
+  <button id="copyBtn" type="button" class="primary">复制表格</button>
+  <label class="hint"><input id="withHead" type="checkbox"> 复制含表头</label>
+  <button id="xlsxBtn" type="button">导出 Excel</button>
   <button id="csvBtn" type="button">导出 CSV</button>
 </div>
 <div id="prog"><div></div></div>
 <div id="info"></div>
 <div class="wrap"><table>
-<thead><tr><th>柜号</th><th>模块号</th><th>模块电压</th><th>电芯最高电压</th><th>电芯最低电压</th><th>电芯最高温度</th><th></th></tr></thead>
+<thead><tr><th>房间号</th><th>柜号</th><th>模块号</th><th>模块电压</th><th>电芯最高电压</th><th>电芯最低电压</th><th>电芯最高温度</th><th></th></tr></thead>
 <tbody id="tbody"></tbody>
 </table></div>
 <details><summary>最近一次识别原文（调试用）</summary><pre id="raw"></pre></details>
@@ -126,11 +131,12 @@ function rowComplete(r) {
 // === parse end ===
 
 const $ = id => document.getElementById(id);
-const FIELDS = ['cabinet','module','voltage','cellMax','cellMin','tempMax'];
-const HEAD = ['柜号','模块号','模块电压','电芯最高电压','电芯最低电压','电芯最高温度'];
+const FIELDS = ['room','cabinet','module','voltage','cellMax','cellMin','tempMax'];
+const HEAD = ['房间号','柜号','模块号','模块电压','电芯最高电压','电芯最低电压','电芯最高温度'];
 
 function addRow(r) {
-  r = r || { cabinet:'', module:'', voltage:'', cellMax:'', cellMin:'', tempMax:'' };
+  r = r || {};
+  if (r.room === undefined) r.room = $('room').value.trim();
   const tr = document.createElement('tr');
   for (const k of FIELDS) {
     const td = document.createElement('td');
@@ -254,12 +260,18 @@ addEventListener('paste', e => {
   if (files.length) recognizeFiles(files);
 });
 
+$('room').addEventListener('input', () => {
+  const v = $('room').value.trim();
+  document.querySelectorAll('#tbody input[data-k="room"]').forEach(i => {
+    i.value = v; i.classList.toggle('bad', !v);
+  });
+});
 $('addRow').onclick = () => addRow();
 $('clearBtn').onclick = () => { if (confirm('清空表格？')) $('tbody').innerHTML = ''; };
 $('sortBtn').onclick = () => {
   const rows = readRows().sort((a, b) => {
     const num = s => parseInt((s.match(/\d+/) || [0])[0], 10);
-    return num(a[0]) - num(b[0]) || num(a[1]) - num(b[1]);
+    return num(a[1]) - num(b[1]) || num(a[2]) - num(b[2]);
   });
   $('tbody').innerHTML = '';
   rows.forEach(r => addRow(Object.fromEntries(FIELDS.map((k, i) => [k, r[i]]))));
@@ -276,6 +288,21 @@ function download(blob, name) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }
+$('copyBtn').onclick = async () => {
+  const rows = readRows();
+  if (!rows.length) { alert('表格是空的'); return; }
+  const lines = ($('withHead').checked ? [HEAD, ...rows] : rows)
+    .map(r => r.join('\t')).join('\r\n');
+  try {
+    await navigator.clipboard.writeText(lines);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = lines; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  $('info').textContent = '已复制 ' + rows.length + ' 行，去 Excel/WPS 里粘贴即可（自动分列）。';
+};
 $('csvBtn').onclick = () => {
   const rows = readRows();
   if (!rows.length) { alert('表格是空的'); return; }
@@ -292,7 +319,7 @@ $('xlsxBtn').onclick = () => {
     $('csvBtn').click();
     return;
   }
-  const aoa = [HEAD, ...rows.map(r => r.map((c, i) => i >= 2 && c !== '' && isFinite(+c) ? +c : c))];
+  const aoa = [HEAD, ...rows.map(r => r.map((c, i) => i >= 3 && c !== '' && isFinite(+c) ? +c : c))];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = HEAD.map(() => ({ wch: 16 }));
   const wb = XLSX.utils.book_new();
