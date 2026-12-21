@@ -38,7 +38,19 @@
             margin: 1rem auto 1.5rem;
             max-width: 100%;
             border: 1px solid #e1d2c0;
+            position: sticky;
+            top: 0.5rem;
+            z-index: 20;
+            box-shadow: 0 6px 14px -8px rgba(93,74,54,0.35);
         }
+        #toTop {
+            position: fixed; right: 16px; bottom: 20px; z-index: 30;
+            width: 44px; height: 44px; border: 1px solid #ac9a86; border-radius: 50%;
+            background: #5d4a36; color: #fcf8f0; font-size: 20px; line-height: 1;
+            cursor: pointer; box-shadow: 0 4px 12px rgba(93,74,54,.35);
+            opacity: 0; pointer-events: none; transition: opacity .2s;
+        }
+        #toTop.show { opacity: .95; pointer-events: auto; }
         .filter-label {
             font-weight: 500; color: #5d4a36; font-size: 0.9rem;
             background: #e8d9c8; padding: 0.25rem 0.8rem; border-radius: 30px;
@@ -707,6 +719,12 @@
 
             loadCSVData();
         })();
+    </script>
+    <button id="toTop" type="button" aria-label="回到顶部" title="回到顶部">↑</button>
+    <script>
+        const toTopBtn = document.getElementById('toTop');
+        addEventListener('scroll', () => toTopBtn.classList.toggle('show', scrollY > 400), { passive: true });
+        toTopBtn.onclick = () => scrollTo({ top: 0, behavior: 'smooth' });
     </script>
 </body>
 </html>
