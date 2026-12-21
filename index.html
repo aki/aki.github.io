@@ -166,6 +166,15 @@
             border: 1px solid #dac9b6;
         }
 
+        .show-more-btn {
+            grid-column: 1 / -1; justify-self: center;
+            background: #fff3e0; border: 1px solid #d2bca5;
+            color: #7c5e40; border-radius: 30px;
+            padding: 0.5rem 1.6rem; font-size: 0.9rem;
+            font-weight: 500; cursor: pointer; transition: 0.15s;
+        }
+        .show-more-btn:hover { background: #f5e5d2; }
+
         .footer-note {
             text-align: center; margin-top: 2.5rem;
             color: #7c6b58; font-size: 0.85rem;
@@ -244,6 +253,19 @@
             let currentPeriod = '日常巡检';
             // 当前正则字符串
             let currentRegex = '';
+
+            // 显示条数限制：未筛选默认 30 条，筛选后 100 条，
+            // 点「显示更多」一次加载剩余全部；筛选条件变化时回到起始条数，
+            // 后台数据刷新/回前台自检重渲染不重置已展开状态。
+            const DEFAULT_LIMIT = 30;
+            const FILTER_LIMIT = 100;
+            let expandedAll = false;
+            function isFiltering() {
+                return currentPeriod !== null || currentRegex.trim() !== '';
+            }
+            function visibleLimit() {
+                return expandedAll ? Infinity : (isFiltering() ? FILTER_LIMIT : DEFAULT_LIMIT);
+            }
 
             // 防抖timer
             let debounceTimer = null;
@@ -324,7 +346,7 @@
                 return img;
             }
 
-            // ---------- 渲染卡片（全部显示） ----------
+            // ---------- 渲染卡片（限量渲染，显示更多一次展开全部） ----------
             function renderQRCards(items) {
                 const seq = ++renderSeq;
                 grid.innerHTML = '';
@@ -334,7 +356,7 @@
                     return;
                 }
 
-                const shown = items;
+                const shown = items.slice(0, visibleLimit());
                 const frag = document.createDocumentFragment();
                 const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
                 shown.forEach(item => {
@@ -369,6 +391,17 @@
                     card.appendChild(periodEl);
                     frag.appendChild(card);
                 });
+                if (items.length > shown.length) {
+                    const moreBtn = document.createElement('button');
+                    moreBtn.type = 'button';
+                    moreBtn.className = 'show-more-btn';
+                    moreBtn.textContent = '显示更多';
+                    moreBtn.addEventListener('click', () => {
+                        expandedAll = true;
+                        updateGridAndCount();
+                    });
+                    frag.appendChild(moreBtn);
+                }
                 grid.appendChild(frag);
 
                 // 库就绪后统一填充本代卡片；加载失败/超时自动重试一次，
@@ -554,12 +587,14 @@
                 periodSelect.addEventListener('change', (e) => {
                     const val = e.target.value;
                     currentPeriod = val === '' ? null : val;
+                    expandedAll = false;
                     updateGridAndCount();
                 });
 
                 // --- 正则输入 ---
                 regexInput.addEventListener('input', (e) => {
                     currentRegex = e.target.value;
+                    expandedAll = false;
                     debouncedUpdate();
                 });
 
@@ -567,6 +602,7 @@
                 regexClear.addEventListener('click', () => {
                     regexInput.value = '';
                     currentRegex = '';
+                    expandedAll = false;
                     updateGridAndCount();
                     regexInput.focus();
                 });
@@ -577,6 +613,7 @@
                     currentPeriod = null;
                     regexInput.value = '';
                     currentRegex = '';
+                    expandedAll = false;
                     updateGridAndCount();
                 });
 
