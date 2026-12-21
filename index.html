@@ -261,10 +261,9 @@
             let renderSeq = 0;
             let qrLibPromise = null;
             // 首次打开（未筛选）默认显示 30 条，筛选后 100 条起；
-            // 点「显示更多」每次多显示 70 条，直到全部显示
+            // 点「显示更多」一次加载剩余全部
             const DEFAULT_RENDER_LIMIT = 30;
             const FILTER_RENDER_LIMIT = 100;
-            const RENDER_STEP = 70;
             let visibleLimit = DEFAULT_RENDER_LIMIT;
             let lastFilterKey = null;
             const CACHE_KEY = 'aki-index-data-v1';
@@ -399,7 +398,7 @@
                     moreBtn.className = 'show-more-btn';
                     moreBtn.textContent = '显示更多';
                     moreBtn.addEventListener('click', () => {
-                        visibleLimit += RENDER_STEP;
+                        visibleLimit = items.length;
                         renderQRCards(items);
                     });
                     grid.appendChild(moreBtn);
