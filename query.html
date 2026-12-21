@@ -33,19 +33,48 @@ let fields = [], rows = [], datasetName = '';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+let loadSeq = 0;
+// localStorage 缓存 + 后台更新（SWR）：先用缓存渲染，再 fetch，有变化才重渲染
+function swrText(url, apply) {
+  const key = 'aki-query-cache-v1:' + url;
+  let cached = null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) { const c = JSON.parse(raw); if (c && typeof c.text === 'string') cached = c.text; }
+  } catch (e) {}
+  if (cached) { try { apply(cached); } catch (e) { console.warn('缓存解析失败', e); cached = null; } }
+  return fetch(url, { cache: 'no-cache' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .then(text => {
+      try { localStorage.setItem(key, JSON.stringify({ ts: Date.now(), text })); } catch (e) {}
+      if (text !== cached) apply(text);
+    })
+    .catch(e => { if (!cached) throw e; console.warn('后台更新失败，保留缓存', e); });
+}
 async function loadIndex() {
-  const idx = await (await fetch('datasets/index.json')).json();
-  $('dataset').innerHTML = idx.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
-  $('dataset').onchange = () => loadDataset(idx[+$('dataset').value]);
-  if (idx.length) loadDataset(idx[0]);
-  else $('info').textContent = '暂无数据集';
+  let currentIdx = null;
+  await swrText('datasets/index.json', text => {
+    const idx = JSON.parse(text);
+    const prevName = currentIdx && currentIdx[+$('dataset').value] && currentIdx[+$('dataset').value].name;
+    currentIdx = idx;
+    $('dataset').innerHTML = idx.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
+    $('dataset').onchange = () => loadDataset(currentIdx[+$('dataset').value]);
+    if (!idx.length) { $('info').textContent = '暂无数据集'; return; }
+    const sel = Math.max(0, idx.findIndex(d => d.name === prevName));
+    $('dataset').value = sel;
+    loadDataset(idx[sel]);
+  });
 }
 async function loadDataset(d) {
+  const seq = ++loadSeq;
   datasetName = d.name;
-  $('info').textContent = '加载中…';
-  const data = await (await fetch('datasets/' + encodeURIComponent(d.file))).json();
-  fields = data.fields; rows = data.rows;
-  render();
+  if (!rows.length) $('info').textContent = '加载中…';
+  await swrText('datasets/' + encodeURIComponent(d.file), text => {
+    if (seq !== loadSeq) return; // 已切换数据集，丢弃过期结果
+    const data = JSON.parse(text);
+    fields = data.fields; rows = data.rows;
+    render();
+  });
 }
 function highlight(text, terms) {
   let out = esc(text);

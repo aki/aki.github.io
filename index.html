@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>练秋湖D组团</title>
     <link rel="icon" href="data:,">
-    <script src="qrcode.min.js"></script>
+    <!-- qrcode.min.js 按需加载，不阻塞首屏 -->
     <style>
         * { box-sizing: border-box; margin: 0; }
         body {
@@ -228,12 +228,33 @@
             let debounceTimer = null;
 
             // DOM元素引用
+            let controlsBuilt = false;
+            let renderSeq = 0;
+            let qrLibPromise = null;
+            const RENDER_LIMIT = 100;
+            const CACHE_KEY = 'aki-index-data-v1';
             let periodSelect = null;
             let regexInput = null;
             let countSpan = null;
 
-            // ---------- 渲染卡片 ----------
+            // ---------- 二维码库按需加载 ----------
+            function loadQrLib() {
+                if (window.qrcode) return Promise.resolve();
+                if (!qrLibPromise) {
+                    qrLibPromise = new Promise((resolve, reject) => {
+                        const sc = document.createElement('script');
+                        sc.src = 'qrcode.min.js';
+                        sc.onload = resolve;
+                        sc.onerror = () => { qrLibPromise = null; reject(new Error('qrcode.min.js 加载失败')); };
+                        document.head.appendChild(sc);
+                    });
+                }
+                return qrLibPromise;
+            }
+
+            // ---------- 渲染卡片（限量，避免一次建 804 张卡+二维码） ----------
             function renderQRCards(items) {
+                const seq = ++renderSeq;
                 grid.innerHTML = '';
 
                 if (!items || items.length === 0) {
@@ -241,7 +262,9 @@
                     return;
                 }
 
-                items.forEach(item => {
+                const shown = items.slice(0, RENDER_LIMIT);
+                const frag = document.createDocumentFragment();
+                shown.forEach(item => {
                     const room = item.room || '未命名会议室';
                     const code = item.code || '';
                     const period = item.period || '未分类';
@@ -255,7 +278,11 @@
                     if (!code) {
                         qrWrapper.innerHTML = `<span style="font-size:2rem; color:#b3563b;">⚠️</span>`;
                     } else {
+                        qrWrapper.innerHTML = `<span style="color:#b9a792;">…</span>`;
+                        loadQrLib().then(() => {
+                        if (seq !== renderSeq) return;
                         try {
+                            qrWrapper.innerHTML = '';
                             const qr = qrcode(0, 'M');
                             qr.addData(code);
                             qr.make();
@@ -283,6 +310,10 @@
                             console.warn('二维码生成失败', e);
                             qrWrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
                         }
+                        }).catch(e => {
+                            console.warn(e);
+                            if (seq === renderSeq) qrWrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
+                        });
                     }
 
                     card.appendChild(qrWrapper);
@@ -297,8 +328,15 @@
 
                     card.appendChild(titleEl);
                     card.appendChild(periodEl);
-                    grid.appendChild(card);
+                    frag.appendChild(card);
                 });
+                grid.appendChild(frag);
+                if (items.length > RENDER_LIMIT) {
+                    const note = document.createElement('div');
+                    note.className = 'loading-placeholder';
+                    note.textContent = `仅显示前 ${RENDER_LIMIT} 条，共 ${items.length} 条，请用周期 / 正则缩小范围`;
+                    grid.appendChild(note);
+                }
             }
 
             // ---------- 过滤逻辑 ----------
@@ -466,6 +504,7 @@
 
                 // 暴露刷新方法
                 window._refreshPeriodSelect = populateSelect;
+                controlsBuilt = true;
             }
 
             // ---------- CSV解析 (增加对ID列的识别) ----------
@@ -541,41 +580,54 @@
                 return dataRows;
             }
 
-            // ---------- 加载CSV ----------
+            // ---------- 加载CSV（localStorage 缓存 + 后台更新 SWR） ----------
+            function applyCSVText(csvText) {
+                const parsedData = parseCSV(csvText);
+                if (!parsedData || parsedData.length === 0) {
+                    throw new Error('CSV 解析后无数据行，请检查文件内容。');
+                }
+                masterData = parsedData;
+                if (!controlsBuilt) buildFilterControls();
+                else if (window._refreshPeriodSelect) window._refreshPeriodSelect();
+                updateGridAndCount();
+            }
+
             function loadCSVData() {
                 const csvPath = 'data';
+                let cachedText = null;
+                try {
+                    const raw = localStorage.getItem(CACHE_KEY);
+                    if (raw) {
+                        const cached = JSON.parse(raw);
+                        if (cached && typeof cached.text === 'string') cachedText = cached.text;
+                    }
+                } catch (e) { /* 缓存损坏/不可用则忽略 */ }
 
-                fetch(csvPath, { method: 'GET', headers: { 'Accept': 'text/csv' } })
+                if (cachedText) {
+                    try { applyCSVText(cachedText); }
+                    catch (e) { console.warn('缓存数据解析失败，等待网络数据', e); cachedText = null; }
+                }
+
+                fetch(csvPath, { method: 'GET', headers: { 'Accept': 'text/csv' }, cache: 'no-cache' })
                 .then(response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status} — 无法加载 ${csvPath}`);
                     return response.text();
                 })
                 .then(csvText => {
-                    let parsedData;
                     try {
-                        parsedData = parseCSV(csvText);
+                        localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), text: csvText }));
+                    } catch (e) { /* 配额不足等忽略 */ }
+                    if (csvText === cachedText) return; // 无变化，不重渲染
+                    try {
+                        applyCSVText(csvText);
                     } catch (parseErr) {
-                        grid.innerHTML = `<div class="error-message">❌ CSV 解析失败: ${parseErr.message}</div>`;
-                        return;
+                        if (!cachedText) grid.innerHTML = `<div class="error-message">❌ CSV 解析失败: ${parseErr.message}</div>`;
+                        else console.warn('新数据解析失败，保留缓存', parseErr);
                     }
-
-                    if (!parsedData || parsedData.length === 0) {
-                        grid.innerHTML = `<div class="error-message">📂 CSV 解析后无数据行，请检查文件内容。</div>`;
-                        return;
-                    }
-
-                    masterData = parsedData;
-
-                    // 构建控件 (内部会根据masterData填充下拉，并按照数据原始顺序排序)
-                    buildFilterControls();
-
-                    if (window._refreshPeriodSelect) window._refreshPeriodSelect();
-
-                    // 初始更新
-                    updateGridAndCount();
                 })
                 .catch(error => {
                     console.error(error);
+                    if (cachedText) return; // 有缓存时静默保留
                     grid.innerHTML = `<div class="error-message">🚫 读取 ${csvPath} 失败。<br>请确认文件存在且格式正确。详情：${error.message}</div>`;
                     if (countSpan) countSpan.textContent = '0';
                 });
