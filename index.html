@@ -403,11 +403,16 @@
                     filtered = filtered.filter(item => item.period === currentPeriod);
                 }
 
-                // 正则过滤
+                // 正则过滤：& 分隔多条件，每段仍为正则，全部命中（AND）
                 if (currentRegex.trim() !== '') {
                     try {
-                        const regex = new RegExp(currentRegex, 'i');
-                        filtered = filtered.filter(item => regex.test(item.room));
+                        const regexes = currentRegex.split('&')
+                            .map(part => part.trim()).filter(Boolean)
+                            .map(part => new RegExp(part, 'i'));
+                        if (regexes.length) {
+                            filtered = filtered.filter(item =>
+                                regexes.every(regex => regex.test(item.room)));
+                        }
                     } catch (e) {
                         console.warn('无效的正则表达式:', currentRegex, e);
                     }
@@ -461,7 +466,7 @@
                 regexWrapper.className = 'regex-wrapper';
                 regexWrapper.innerHTML = `
                     <span class="regex-icon">🔍 regex</span>
-                    <input type="text" id="regexInput" placeholder="房间名正则 (如 101|202)" value="">
+                    <input type="text" id="regexInput" placeholder="房间名正则，&多条件 (如 b01&风)" value="">
                     <button class="regex-clear" id="regexClearBtn" title="清除正则">✕</button>
                 `;
                 filterBar.appendChild(regexWrapper);
