@@ -172,15 +172,6 @@
             border-top: 1px solid #e8d9c8; padding-top: 1.5rem;
         }
 
-        .show-more-btn {
-            grid-column: 1 / -1; justify-self: center;
-            background: #fff3e0; border: 1px solid #d2bca5;
-            color: #7c5e40; border-radius: 30px;
-            padding: 0.6rem 2rem; font-size: 0.95rem;
-            font-weight: 500; cursor: pointer; transition: 0.15s;
-        }
-        .show-more-btn:hover { background: #f5e5d2; }
-
         .loading-placeholder, .error-message {
             grid-column: 1 / -1; padding: 2rem 1rem;
             font-size: 1rem; color: #7c6b58; text-align: center;
@@ -261,12 +252,6 @@
             let controlsBuilt = false;
             let renderSeq = 0;
             let qrLibPromise = null;
-            // 未筛选（全部周期）默认显示 30 条，筛选后 100 条起（首次打开默认日常巡检，走筛选条数）；
-            // 点「显示更多」一次加载剩余全部
-            const DEFAULT_RENDER_LIMIT = 30;
-            const FILTER_RENDER_LIMIT = 100;
-            let visibleLimit = DEFAULT_RENDER_LIMIT;
-            let lastFilterKey = null;
             const CACHE_KEY = 'aki-index-data-v1';
             let periodSelect = null;
             let regexInput = null;
@@ -339,7 +324,7 @@
                 return img;
             }
 
-            // ---------- 渲染卡片（限量，避免一次建 804 张卡+二维码） ----------
+            // ---------- 渲染卡片（全部显示） ----------
             function renderQRCards(items) {
                 const seq = ++renderSeq;
                 grid.innerHTML = '';
@@ -349,15 +334,7 @@
                     return;
                 }
 
-                const isDefaultView = currentPeriod === null && currentRegex.trim() === '';
-                // 筛选条件变化时回到起始条数；后台刷新/自检重渲染不重置已展开的条数
-                const filterKey = (currentPeriod || '') + '|' + currentRegex.trim();
-                if (filterKey !== lastFilterKey) {
-                    lastFilterKey = filterKey;
-                    visibleLimit = isDefaultView ? DEFAULT_RENDER_LIMIT : FILTER_RENDER_LIMIT;
-                }
-                const renderLimit = visibleLimit;
-                const shown = items.slice(0, renderLimit);
+                const shown = items;
                 const frag = document.createDocumentFragment();
                 const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
                 shown.forEach(item => {
@@ -393,17 +370,6 @@
                     frag.appendChild(card);
                 });
                 grid.appendChild(frag);
-                if (items.length > renderLimit) {
-                    const moreBtn = document.createElement('button');
-                    moreBtn.type = 'button';
-                    moreBtn.className = 'show-more-btn';
-                    moreBtn.textContent = '显示更多';
-                    moreBtn.addEventListener('click', () => {
-                        visibleLimit = items.length;
-                        renderQRCards(items);
-                    });
-                    grid.appendChild(moreBtn);
-                }
 
                 // 库就绪后统一填充本代卡片；加载失败/超时自动重试一次，
                 // 避免弱网下占位符一直挂着。代次不符（已重渲染）直接放弃。
