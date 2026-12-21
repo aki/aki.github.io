@@ -239,7 +239,7 @@
         </div>
 
         <div class="footer-note">
-            🌐 by aki · update 2026.3.3
+            🌐 by aki<span id="updateDate"></span>
         </div>
     </div>
 
@@ -854,6 +854,30 @@
             window.addEventListener('pageshow', ensureQrVisible);
             window.addEventListener('focus', ensureQrVisible);
 
+            // ---------- 底部日期：读 datasets/index.json 的 update 字段 ----------
+            // 缓存先显示，后台 no-cache 拉新值，有变化立即更新，不会长期停在旧日期
+            function loadUpdateDate() {
+                const el = document.getElementById('updateDate');
+                if (!el) return;
+                const key = 'aki-index-update-v1';
+                const show = v => { el.textContent = v ? ' · ' + v : ''; };
+                let cached = null;
+                try { cached = localStorage.getItem(key); } catch (e) {}
+                if (cached) show(cached);
+                fetch('datasets/index.json', { cache: 'no-cache' })
+                .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .then(j => {
+                    const v = (j && typeof j.update === 'string') ? j.update.trim() : '';
+                    show(v);
+                    try {
+                        if (v) localStorage.setItem(key, v);
+                        else localStorage.removeItem(key);
+                    } catch (e) {}
+                })
+                .catch(() => { /* 拉取失败保留缓存显示 */ });
+            }
+
+            loadUpdateDate();
             loadCSVData();
         })();
     </script>

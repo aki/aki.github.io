@@ -60,7 +60,8 @@ function swrText(url, apply) {
 async function loadIndex() {
   let currentIdx = null;
   await swrText('datasets/index.json', text => {
-    const idx = JSON.parse(text);
+    const parsed = JSON.parse(text);
+    const idx = Array.isArray(parsed) ? parsed : (parsed.datasets || []);
     const prevName = currentIdx && currentIdx[+$('dataset').value] && currentIdx[+$('dataset').value].name;
     currentIdx = idx;
     $('dataset').innerHTML = idx.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
