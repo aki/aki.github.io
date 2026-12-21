@@ -118,12 +118,17 @@
             white-space: nowrap; border: 1px solid #ac9a86;
         }
 
+        /* 虚拟滚动：spacer 撑出全部条目的总高度，window 只渲染可见行 */
+        .qr-spacer { position: relative; width: 100%; margin-top: 0.5rem; }
+        .qr-window {
+            position: absolute; left: 0; right: 0; top: 0;
+            will-change: transform;
+        }
         .qr-container {
             display: grid;
             grid-template-columns: repeat(6, 1fr);
             gap: 1.2rem;
             justify-items: center;
-            margin-top: 0.5rem;
         }
         .qr-card {
             background: #fffbf5; width: 100%;
@@ -148,7 +153,9 @@
             margin-bottom: 0.5rem;
             display: flex; justify-content: center; align-items: center;
             width: 100%;
+            aspect-ratio: 1 / 1;
         }
+        img.qr-img { width: 100%; height: 100%; object-fit: contain; }
         canvas, img {
             max-width: 100%; height: auto;
             border-radius: 8px; display: block;
@@ -157,6 +164,10 @@
             font-weight: 600; font-size: clamp(0.8rem, 2vw, 1.1rem);
             color: #5d4a36; word-break: break-word; width: 100%;
             margin-top: 0.2rem;
+            /* 固定两行高，保证每张卡等高、虚拟滚动行高可测算不跳动 */
+            line-height: 1.35; height: 2.7em;
+            display: -webkit-box; -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical; overflow: hidden;
         }
         .period-badge {
             background: #e8d9c8; color: #4a3a2a;
@@ -166,14 +177,6 @@
             border: 1px solid #dac9b6;
         }
 
-        .show-more-btn {
-            grid-column: 1 / -1; justify-self: center;
-            background: #fff3e0; border: 1px solid #d2bca5;
-            color: #7c5e40; border-radius: 30px;
-            padding: 0.5rem 1.6rem; font-size: 0.9rem;
-            font-weight: 500; cursor: pointer; transition: 0.15s;
-        }
-        .show-more-btn:hover { background: #f5e5d2; }
 
         .footer-note {
             text-align: center; margin-top: 2.5rem;
@@ -231,7 +234,7 @@
         </div>
 
         <!-- 二维码卡片网格 -->
-        <div id="qrGrid" class="qr-container">
+        <div id="qrGrid">
             <div class="loading-placeholder">⏳ 载入数据中……</div>
         </div>
 
@@ -254,18 +257,20 @@
             // 当前正则字符串
             let currentRegex = '';
 
-            // 显示条数限制：未筛选默认 30 条，筛选后 100 条，
-            // 点「显示更多」一次加载剩余全部；筛选条件变化时回到起始条数，
-            // 后台数据刷新/回前台自检重渲染不重置已展开状态。
-            const DEFAULT_LIMIT = 30;
-            const FILTER_LIMIT = 100;
-            let expandedAll = false;
-            function isFiltering() {
-                return currentPeriod !== null || currentRegex.trim() !== '';
-            }
-            function visibleLimit() {
-                return expandedAll ? Infinity : (isFiltering() ? FILTER_LIMIT : DEFAULT_LIMIT);
-            }
+            // 虚拟滚动状态：全部条目可直接滚动，只渲染可见行（上下各缓冲 2 行）
+            let currentItems = [];   // 当前筛选结果（全部）
+            let spacerEl = null;     // 撑总高度的容器
+            let windowEl = null;     // 可见行窗口（绝对定位 + translateY）
+            let cols = 2;            // 当前列数（按实际网格测得）
+            let rowGap = 8;          // 行间距 px（按实际网格测得）
+            let cardH = 0;           // 单卡高度 px（实测，卡片等高）
+            let renderedStart = -1;  // 已渲染起始行
+            let renderedEnd = -1;    // 已渲染结束行（含）
+            let scrollRaf = 0;
+            const BUFFER_ROWS = 2;
+            // 二维码 dataURL 缓存：滚回去的卡片直接复用，不重复生成
+            const qrCache = new Map();
+            const QR_CACHE_MAX = 400;
 
             // 防抖timer
             let debounceTimer = null;
@@ -314,10 +319,17 @@
                 return qrLibPromise;
             }
 
-            // 生成一张二维码图片。用 <img>（dataURL）而非 <canvas> 承载：
+            // 生成一张二维码图片的 dataURL。用 <img> 承载而非 <canvas>：
             // 页面放后台/锁屏几分钟后浏览器会回收 canvas 位图且不重绘，回来变空白；
             // img 的源数据保留在 DOM 里，浏览器能自行重新解码显示。
-            function makeQrImg(code, room) {
+            // 结果按 code 缓存，虚拟滚动回收/重渲染时直接复用。
+            function makeQrDataUrl(code) {
+                const hit = qrCache.get(code);
+                if (hit) {
+                    qrCache.delete(code);
+                    qrCache.set(code, hit); // LRU 刷新
+                    return hit;
+                }
                 const qr = qrcode(0, 'M');
                 qr.addData(code);
                 qr.make();
@@ -337,107 +349,177 @@
                         }
                     }
                 }
-                const img = document.createElement('img');
-                img.className = 'qr-img';
-                img.alt = room || '二维码';
-                img.width = canvas.width;
-                img.height = canvas.height;
-                img.src = canvas.toDataURL('image/png');
-                return img;
+                const url = canvas.toDataURL('image/png');
+                qrCache.set(code, url);
+                if (qrCache.size > QR_CACHE_MAX) {
+                    qrCache.delete(qrCache.keys().next().value);
+                }
+                return url;
             }
 
-            // ---------- 渲染卡片（限量渲染，显示更多一次展开全部） ----------
-            function renderQRCards(items) {
-                const seq = ++renderSeq;
-                grid.innerHTML = '';
+            // ---------- 虚拟滚动渲染 ----------
+            // spacer 撑出全部条目的总高度（滚动条真实），window 只放可见行卡片，
+            // 滚动时按行回收重渲染；二维码只生成可见卡片的（且有 dataURL 缓存）。
+            function rowPitch() { return cardH + rowGap; }
+            function totalRows() { return Math.ceil(currentItems.length / cols); }
 
-                if (!items || items.length === 0) {
-                    grid.innerHTML = `<div class="error-message" style="background: #f5ede1; color: #7c6b58;">📭 没有找到相关的数据</div>`;
+            // 按当前滚动位置算可见行区间（含缓冲），纯计算便于验证
+            function visibleRowRange(scrollY, viewportH, gridTop, pitch, rows) {
+                const viewTop = scrollY - gridTop;
+                const viewBottom = viewTop + viewportH;
+                let start = Math.floor(viewTop / pitch) - BUFFER_ROWS;
+                let end = Math.ceil(viewBottom / pitch) + BUFFER_ROWS;
+                start = Math.max(0, Math.min(start, Math.max(0, rows - 1)));
+                end = Math.max(start, Math.min(end, rows - 1));
+                return [start, end];
+            }
+
+            function buildCard(item) {
+                const room = item.room || '未命名会议室';
+                const code = item.code || '';
+                const period = item.period || '未分类';
+                const card = document.createElement('div');
+                card.className = 'qr-card';
+                const qrWrapper = document.createElement('div');
+                qrWrapper.className = 'qr-canvas-wrap';
+                if (!code) {
+                    qrWrapper.innerHTML = '<span style="font-size:2rem; color:#b3563b;">⚠️</span>';
+                } else if (window.qrcode) {
+                    try {
+                        const img = document.createElement('img');
+                        img.className = 'qr-img';
+                        img.alt = room;
+                        img.dataset.code = code;
+                        img.src = makeQrDataUrl(code);
+                        qrWrapper.appendChild(img);
+                    } catch (e) {
+                        console.warn('二维码生成失败', e);
+                        qrWrapper.innerHTML = '<span style="color:#b3563b;">❌</span>';
+                    }
+                } else {
+                    qrWrapper.innerHTML = '<span style="color:#b9a792;">…</span>';
+                }
+                card.appendChild(qrWrapper);
+                const titleEl = document.createElement('div');
+                titleEl.className = 'card-title';
+                titleEl.textContent = room;
+                const periodEl = document.createElement('div');
+                periodEl.className = 'period-badge';
+                periodEl.textContent = period;
+                card.appendChild(titleEl);
+                card.appendChild(periodEl);
+                return card;
+            }
+
+            // 渲染可见窗口；force=true 时无视已渲染区间强制重画（如二维码库刚就绪）
+            function renderWindow(force) {
+                if (!windowEl || !currentItems.length || !cardH) return;
+                const gridTop = spacerEl.getBoundingClientRect().top + window.scrollY;
+                const range = visibleRowRange(window.scrollY, window.innerHeight,
+                    gridTop, rowPitch(), totalRows());
+                if (!force && range[0] === renderedStart && range[1] === renderedEnd) return;
+                renderedStart = range[0];
+                renderedEnd = range[1];
+                const frag = document.createDocumentFragment();
+                const from = range[0] * cols;
+                const to = Math.min(currentItems.length, (range[1] + 1) * cols);
+                for (let i = from; i < to; i++) frag.appendChild(buildCard(currentItems[i]));
+                windowEl.innerHTML = '';
+                windowEl.appendChild(frag);
+                windowEl.style.transform = 'translateY(' + (range[0] * rowPitch()) + 'px)';
+            }
+
+            // 测列数/行距/卡高并撑总高度。卡片等高（二维码区正方形+标题固定两行），
+            // 实测一次即可；宽度变化（resize/旋转）时重测。
+            function measureLayout() {
+                if (!windowEl) return false;
+                const cs = getComputedStyle(windowEl);
+                const newCols = cs.gridTemplateColumns.split(' ').filter(Boolean).length || cols;
+                const newGap = parseFloat(cs.rowGap) || rowGap;
+                let newCardH = cardH;
+                const first = windowEl.querySelector('.qr-card');
+                if (first) newCardH = first.offsetHeight;
+                const changed = newCols !== cols || newGap !== rowGap || newCardH !== cardH;
+                cols = newCols; rowGap = newGap; cardH = newCardH;
+                if (cardH && currentItems.length) {
+                    const rows = totalRows();
+                    spacerEl.style.height = (rows * cardH + (rows - 1) * rowGap) + 'px';
+                }
+                return changed;
+            }
+
+            function renderQRCards(items) {
+                renderSeq++;
+                currentItems = items || [];
+                renderedStart = -1;
+                renderedEnd = -1;
+                if (!currentItems.length) {
+                    spacerEl = null; windowEl = null;
+                    grid.innerHTML = '<div class="error-message" style="background: #f5ede1; color: #7c6b58;">📭 没有找到相关的数据</div>';
                     return;
                 }
+                grid.innerHTML = '';
+                spacerEl = document.createElement('div');
+                spacerEl.className = 'qr-spacer';
+                windowEl = document.createElement('div');
+                windowEl.className = 'qr-window qr-container';
+                spacerEl.appendChild(windowEl);
+                grid.appendChild(spacerEl);
 
-                const shown = items.slice(0, visibleLimit());
-                const frag = document.createDocumentFragment();
-                const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
-                shown.forEach(item => {
-                    const room = item.room || '未命名会议室';
-                    const code = item.code || '';
-                    const period = item.period || '未分类';
+                // 先渲染首行测卡高，再撑总高并按滚动位置渲染可见窗口
+                windowEl.appendChild(buildCard(currentItems[0]));
+                measureLayout();
+                renderedStart = -1; renderedEnd = -1;
+                renderWindow(true);
 
-                    const card = document.createElement('div');
-                    card.className = 'qr-card';
-
-                    const qrWrapper = document.createElement('div');
-                    qrWrapper.className = 'qr-canvas-wrap';
-
-                    if (!code) {
-                        qrWrapper.innerHTML = `<span style="font-size:2rem; color:#b3563b;">⚠️</span>`;
-                    } else {
-                        qrWrapper.innerHTML = `<span style="color:#b9a792;">…</span>`;
-                        qrJobs.push({ wrapper: qrWrapper, code: code, room: room });
-                    }
-
-                    card.appendChild(qrWrapper);
-
-                    const titleEl = document.createElement('div');
-                    titleEl.className = 'card-title';
-                    titleEl.textContent = room;
-
-                    const periodEl = document.createElement('div');
-                    periodEl.className = 'period-badge';
-                    periodEl.textContent = period;
-
-                    card.appendChild(titleEl);
-                    card.appendChild(periodEl);
-                    frag.appendChild(card);
-                });
-                if (items.length > shown.length) {
-                    const moreBtn = document.createElement('button');
-                    moreBtn.type = 'button';
-                    moreBtn.className = 'show-more-btn';
-                    moreBtn.textContent = '显示更多';
-                    moreBtn.addEventListener('click', () => {
-                        expandedAll = true;
-                        updateGridAndCount();
+                // 二维码库未就绪时占位，加载后强制重画可见窗口；失败自动重试一次
+                if (!window.qrcode) {
+                    const seq = renderSeq;
+                    const retry = () => loadQrLib().then(() => {
+                        if (seq === renderSeq) renderWindow(true);
                     });
-                    frag.appendChild(moreBtn);
-                }
-                grid.appendChild(frag);
-
-                // 库就绪后统一填充本代卡片；加载失败/超时自动重试一次，
-                // 避免弱网下占位符一直挂着。代次不符（已重渲染）直接放弃。
-                if (qrJobs.length) {
-                    const fill = () => {
-                        if (seq !== renderSeq) return;
-                        qrJobs.forEach(job => {
-                            if (!job.wrapper.isConnected) return;
-                            try {
-                                job.wrapper.innerHTML = '';
-                                job.wrapper.appendChild(makeQrImg(job.code, job.room));
-                            } catch (e) {
-                                console.warn('二维码生成失败', e);
-                                job.wrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
-                            }
-                        });
-                    };
-                    loadQrLib().then(fill).catch(e => {
+                    retry().catch(e => {
                         console.warn(e);
-                        if (seq !== renderSeq) return;
                         setTimeout(() => {
                             if (seq !== renderSeq) return;
-                            loadQrLib().then(fill).catch(e2 => {
+                            retry().catch(e2 => {
                                 console.warn(e2);
-                                if (seq !== renderSeq) return;
-                                qrJobs.forEach(job => {
-                                    if (job.wrapper.isConnected) {
-                                        job.wrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
-                                    }
+                                if (seq !== renderSeq || !windowEl) return;
+                                windowEl.querySelectorAll('.qr-canvas-wrap span').forEach(sp => {
+                                    sp.textContent = '❌';
+                                    sp.style.color = '#b3563b';
                                 });
                             });
                         }, 2000);
                     });
                 }
             }
+
+            // 滚动：rAF 节流，只在可见行区间变化时重渲染
+            window.addEventListener('scroll', () => {
+                if (scrollRaf) return;
+                scrollRaf = requestAnimationFrame(() => {
+                    scrollRaf = 0;
+                    renderWindow(false);
+                });
+            }, { passive: true });
+
+            // 宽度变化：列数/卡高重测，保持当前首个可见条目位置不跳
+            let resizeTimer = null;
+            window.addEventListener('resize', () => {
+                if (resizeTimer) clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {
+                    if (!windowEl || !currentItems.length) return;
+                    const anchorItem = Math.max(0, renderedStart) * cols;
+                    if (!measureLayout()) { renderWindow(false); return; }
+                    renderedStart = -1; renderedEnd = -1;
+                    const gridTop = spacerEl.getBoundingClientRect().top + window.scrollY;
+                    const anchorRow = Math.floor(anchorItem / cols);
+                    const targetY = gridTop + anchorRow * rowPitch();
+                    if (window.scrollY > gridTop) window.scrollTo(0, targetY);
+                    renderWindow(true);
+                }, 150);
+            });
 
             // ---------- 过滤逻辑 ----------
             function getFilteredData() {
@@ -476,6 +558,14 @@
                 }
                 const filtered = getFilteredData();
                 renderQRCards(filtered);
+                // 结果变短且已滚过新内容底部时，回到网格顶部，避免落在页脚
+                if (spacerEl) {
+                    const gridTop = spacerEl.getBoundingClientRect().top + window.scrollY;
+                    if (window.scrollY > gridTop + spacerEl.offsetHeight) {
+                        window.scrollTo(0, Math.max(0, gridTop - 80));
+                        renderWindow(true);
+                    }
+                }
                 if (countSpan) {
                     countSpan.textContent = filtered.length;
                 }
@@ -587,14 +677,12 @@
                 periodSelect.addEventListener('change', (e) => {
                     const val = e.target.value;
                     currentPeriod = val === '' ? null : val;
-                    expandedAll = false;
                     updateGridAndCount();
                 });
 
                 // --- 正则输入 ---
                 regexInput.addEventListener('input', (e) => {
                     currentRegex = e.target.value;
-                    expandedAll = false;
                     debouncedUpdate();
                 });
 
@@ -602,7 +690,6 @@
                 regexClear.addEventListener('click', () => {
                     regexInput.value = '';
                     currentRegex = '';
-                    expandedAll = false;
                     updateGridAndCount();
                     regexInput.focus();
                 });
@@ -613,7 +700,6 @@
                     currentPeriod = null;
                     regexInput.value = '';
                     currentRegex = '';
-                    expandedAll = false;
                     updateGridAndCount();
                 });
 
@@ -748,15 +834,21 @@
                 });
             }
 
-            // 回到前台时自检：若二维码图片被浏览器回收/解码失败，补渲染一次。
+            // 回到前台时自检：可见二维码图片被浏览器回收/解码失败则清缓存重画窗口。
             function ensureQrVisible() {
-                if (document.visibilityState === 'hidden' || !masterData.length) return;
-                const imgs = grid.querySelectorAll('img.qr-img');
-                const wraps = grid.querySelectorAll('.qr-canvas-wrap');
-                const broken = Array.from(imgs).some(img => img.complete && img.naturalWidth === 0);
-                const stuck = wraps.length > 0 && imgs.length === 0 &&
-                    grid.querySelector('.qr-canvas-wrap span') !== null;
-                if (broken || stuck) updateGridAndCount();
+                if (document.visibilityState === 'hidden' || !masterData.length || !windowEl) return;
+                const imgs = windowEl.querySelectorAll('img.qr-img');
+                let broken = false;
+                imgs.forEach(img => {
+                    if (img.complete && img.naturalWidth === 0) {
+                        broken = true;
+                        if (img.dataset.code) qrCache.delete(img.dataset.code);
+                    }
+                });
+                const stuck = imgs.length === 0 &&
+                    windowEl.querySelector('.qr-canvas-wrap span') !== null;
+                if (broken) renderWindow(true);
+                else if (stuck) loadQrLib().then(() => renderWindow(true)).catch(() => {});
             }
             document.addEventListener('visibilitychange', ensureQrVisible);
             window.addEventListener('pageshow', ensureQrVisible);
