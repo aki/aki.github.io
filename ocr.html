@@ -59,25 +59,23 @@ pre{white-space:pre-wrap;word-break:break-all;background:#fafafa;border:1px soli
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script type="module">
 // === parse start ===
-// 模板解析：从 OCR 原文提取一行电池数据，识别不到的字段留空字符串
+// 模板解析：OCR 文本行（带坐标）-> 一行电池数据，识别不到的字段留空字符串
+// 版式固定：标题行 电池柜N>电池模块N，下面依次 电压/SOC/SOH/电芯最高电压/电芯最低电压/电芯最高温度，
+// 标签在左、数值在右同一行。数值框的 y 常比标签框高十几像素，不能按 y 顶边排序后拼成一串
+// （会拼出"电池模块168.20电压100..."导致模块号粘连、电压错位），必须先按行聚类再配对。
 function normalizeOcr(text) {
   let t = String(text || '');
-  // 全角转半角
   t = t.replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
   t = t.replace(/。/g, '.').replace(/[：:]/g, ':');
-  // 去掉所有空白（中文标签常被拆开，如"电 池 柜 1"、"68 . 20"）
   t = t.replace(/\s+/g, '');
   return t;
 }
 function cleanNum(s) {
   if (!s) return '';
-  // 数字里的常见 OCR 误读
   s = s.replace(/[OoQ]/g, '0').replace(/[lI|]/g, '1').replace(/S/g, '5');
   s = s.replace(/^[.,]+|[.,]+$/g, '');
-  // 逗号当小数点：3,412 / 68,20
   if (/^\d+,\d+$/.test(s)) s = s.replace(',', '.');
   else s = s.replace(/,/g, '');
-  // 多个小数点只留第一个
   const parts = s.split('.');
   if (parts.length > 2) s = parts[0] + '.' + parts.slice(1).join('');
   return s;
@@ -88,44 +86,165 @@ function fixNum(s, min, max, decimals) {
   if (!s) return '';
   let v = parseFloat(s);
   if (!isFinite(v)) return '';
-  if (v > max && s.indexOf('.') < 0) {
-    // 整数且超量程：按小数位缩放
-    v = v / Math.pow(10, decimals);
-  }
+  if (v > max && s.indexOf('.') < 0) v = v / Math.pow(10, decimals);
   if (v < min || v > max) return '';
   return v.toFixed(decimals);
 }
-const NUM = '([0-9OoQlI|S][0-9OoQlI|S.,]*)';
-function parseBatteryText(text) {
-  const t = normalizeOcr(text);
-  const row = { cabinet: '', module: '', voltage: '', cellMax: '', cellMin: '', tempMax: '' };
-  let m = t.match(/电池[柜相拒](\d+)/);
-  if (m) row.cabinet = '电池柜' + parseInt(m[1], 10);
-  m = t.match(/电池模[块快](\d+)/);
-  if (m) row.module = '电池模块' + parseInt(m[1], 10);
-  m = t.match(new RegExp('电[芯蕊心]最[高商]电压[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.cellMax = fixNum(m[1], 2, 5, 3);
-  m = t.match(new RegExp('电[芯蕊心]最[低底]电压[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.cellMin = fixNum(m[1], 2, 5, 3);
-  m = t.match(new RegExp('电[芯蕊心]最[高商]温度[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.tempMax = fixNum(m[1], -20, 80, 1);
-  // 模块电压：单独的"电压"，排除"最高电压/最低电压"里的
-  const re = new RegExp('电压[^0-9OoQlI|S]{0,8}' + NUM, 'g');
-  while ((m = re.exec(t)) !== null) {
-    const before = t.slice(Math.max(0, m.index - 2), m.index);
-    if (/[高低]$/.test(before) || /最高$|最低$/.test(before)) continue;
-    const v = fixNum(m[1], 10, 200, 2);
-    if (v) { row.voltage = v; break; }
+// 柜号/模块号只取紧跟的 1-2 位数字；若与后续电压粘连（如"模块168.20"=模块1+68.20、
+// "模块1668.20"=模块16+68.20），拆出前缀，禁止把电压数字粘进编号
+function takeIndex(token) {
+  const s = String(token || '');
+  if (/^\d{1,2}$/.test(s)) return parseInt(s, 10);
+  for (let len = 1; len <= 2 && len < s.length; len++) {
+    const rest = s.slice(len);
+    if (/^\d{2}(\.\d+)?$/.test(rest)) {
+      const v = parseFloat(rest);
+      if (v >= 50 && v <= 80) return parseInt(s.slice(0, len), 10);
+    }
   }
+  if (/^\d+$/.test(s) && parseInt(s, 10) <= 32) return parseInt(s, 10);
+  return 0;
+}
+// 把文本行按中心 y 聚类成行（标签与数值同行），行内按 x 排序
+function clusterRows(items) {
+  const sorted = items.slice().sort((a, b) => a.cy - b.cy || a.x - b.x);
+  const hs = sorted.map(i => i.h).filter(h => h > 0).sort((a, b) => a - b);
+  const medH = hs.length ? hs[Math.floor(hs.length / 2)] : 30;
+  const tol = Math.max(14, Math.min(42, medH * 0.9));
+  const rows = [];
+  for (const it of sorted) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(it.cy - last.cy) <= tol) {
+      last.items.push(it);
+      last.cy = last.items.reduce((s, i) => s + i.cy, 0) / last.items.length;
+    } else rows.push({ cy: it.cy, items: [it] });
+  }
+  for (const r of rows) {
+    r.items.sort((a, b) => a.x - b.x);
+    r.text = r.items.map(i => i.text).join(' ');
+  }
+  return rows;
+}
+const FIELD_SPEC = {
+  voltage: { min: 50, max: 80, dec: 2, label: /电压/, labelBad: /最[高低]|电[芯蕊心]/ },
+  cellMax: { min: 3.0, max: 3.7, dec: 3, label: /电[芯蕊心]最[高商]电压/ },
+  cellMin: { min: 3.0, max: 3.7, dec: 3, label: /电[芯蕊心]最[低底]电压/ },
+  tempMax: { min: 0, max: 45, dec: 1, label: /电[芯蕊心]最[高商]温度/ },
+};
+function parseBatteryLines(lines) {
+  const items = (lines || []).map((l, i) => {
+    const text = normalizeOcr(typeof l === 'string' ? l : l.text);
+    const hasXY = l && typeof l === 'object' && isFinite(l.cy);
+    return {
+      text, x: hasXY ? (l.x || 0) : 0, right: hasXY ? (l.right || l.x || 0) : 0,
+      cy: hasXY ? l.cy : i * 100, h: hasXY ? (l.h || 30) : 30, hasXY,
+    };
+  }).filter(i => i.text);
+  const rows = clusterRows(items);
+  const row = { cabinet: '', module: '', voltage: '', cellMax: '', cellMin: '', tempMax: '' };
+  for (const r of rows) {
+    let m = r.text.match(/电池[柜相拒]([0-9]+(?:\.[0-9]+)?)/);
+    if (m && !row.cabinet) { const n = takeIndex(m[1]); if (n) row.cabinet = '电池柜' + n; }
+    m = r.text.match(/电池模[块快]([0-9]+(?:\.[0-9]+)?)/);
+    if (m && !row.module) { const n = takeIndex(m[1]); if (n) row.module = '电池模块' + n; }
+  }
+  // 收集数值候选：带所在行、位置；排除日期行、76Ah 容量行、左侧序号列
+  const maxRight = Math.max(0, ...items.map(i => i.right));
+  const cands = [];
+  rows.forEach((r, ri) => {
+    const isAh = /Ah/i.test(r.text);
+    const isDate = /\d{4}-\d{1,2}-\d{1,2}/.test(r.text) || /\d{1,2}:\d{2}:\d{2}/.test(r.text);
+    const isTitle = /电池[柜模]/.test(r.text);
+    const isSocSoh = /SO[CH]/i.test(r.text) && r.text.length < 24;
+    for (const it of r.items) {
+      if (it.hasXY && maxRight > 0 && it.x < maxRight * 0.28 && !isTitle) continue; // 左侧 1-8 序号列
+      const re = /[0-9][0-9.,]*/g;
+      let m;
+      while ((m = re.exec(it.text)) !== null) {
+        const after = it.text.slice(m.index + m[0].length, m.index + m[0].length + 2);
+        const tok = cleanNum(m[0]);
+        const variants = [tok];
+        // 粘连拆分：168.20 -> 68.20（模块号+电压拼在一起时）
+        for (let len = 1; len <= 2; len++) {
+          const rest = tok.slice(len);
+          if (/^\d{2}\.\d+$/.test(rest)) variants.push(rest);
+        }
+        for (const v of variants) {
+          const num = parseFloat(v);
+          if (!isFinite(num)) continue;
+          cands.push({
+            raw: v, num, dec: (v.split('.')[1] || '').length, ri, x: it.x,
+            isAh: /^Ah/i.test(after) || (/Ah/i.test(it.text) && it.text.length < 12 && num >= 40 && num <= 300), isDate: isDate && /[-:]/.test(it.text), isTitle, isSocSoh,
+            rowText: r.text, used: false, seq: cands.length,
+          });
+        }
+      }
+    }
+  });
+  const labelRow = {};
+  for (const k in FIELD_SPEC) {
+    const sp = FIELD_SPEC[k];
+    labelRow[k] = rows.findIndex(r => sp.label.test(r.text) && !(sp.labelBad && sp.labelBad.test(r.text)));
+  }
+  const socRow = rows.findIndex(r => /SO[CH]/i.test(r.text));
+  // 按字段顺序选候选（电压->电芯最高->电芯最低->温度），选中的不再复用；
+  // 打分：标签同行最优先，其次量程内接近典型值、小数位对、行序对（电压在 SOC 前、温度在最后）
+  function pick(field, typical) {
+    const sp = FIELD_SPEC[field];
+    let best = null, bestScore = -Infinity;
+    for (const c of cands) {
+      if (c.used || c.isAh || c.isDate) continue;
+      if (field === 'voltage' && c.isSocSoh) continue;
+      const fixed = fixNum(c.raw, sp.min, sp.max, sp.dec);
+      if (!fixed) continue;
+      const v = parseFloat(fixed);
+      let score = -Math.abs(v - typical) * (field === 'voltage' ? 2 : field === 'tempMax' ? 1 : 2);
+      if (c.ri === labelRow[field]) score += 30;
+      if (labelRow[field] >= 0) score += (c.ri <= labelRow[field] ? 6 : -6) - Math.abs(c.ri - labelRow[field]) * 2;
+      if (c.dec === sp.dec) score += 10;
+      else if (c.dec === 0) score -= 6;
+      if (field === 'voltage') {
+        if (v === 50 || v === 60 || v === 40) score -= 12; // 疑似温度区间/百分比误读
+        if (socRow >= 0 && c.ri < socRow) score += 6;
+        if (socRow >= 0 && c.ri > socRow) score -= 6;
+      }
+      if (field === 'tempMax') {
+        if (labelRow.cellMin >= 0 && c.ri > labelRow.cellMin) score += 6;
+        if (c.num > 45) continue; // 76Ah 等容量值不是温度
+      }
+      if (field === 'cellMax') score -= c.seq * 0.3;
+      if (field === 'cellMin' || field === 'tempMax') score += c.seq * 0.3;
+      if (field === 'cellMax' && labelRow.cellMin >= 0 && c.ri > labelRow.cellMin) score -= 8;
+      if (field === 'cellMin' && labelRow.cellMax >= 0 && c.ri < labelRow.cellMax) score -= 8;
+      if (score > bestScore) { bestScore = score; best = { c, fixed }; }
+    }
+    if (best) { best.c.used = true; row[field] = best.fixed; }
+  }
+  pick('voltage', 68);
+  pick('cellMax', 3.41);
+  pick('cellMin', 3.41);
+  pick('tempMax', 26);
   return row;
 }
-function mergeRow(a, b) { // a 缺的用 b 补
+function parseBatteryText(text) {
+  return parseBatteryLines(String(text || '').split(/\r?\n/));
+}
+function plausible(k, v) {
+  if (!v) return false;
+  const n = parseFloat(String(v).replace(/[^0-9.]/g, ''));
+  if (k === 'voltage') return n > 52 && n <= 80;
+  if (k === 'tempMax') return n >= 0 && n <= 45;
+  if (k === 'cellMax' || k === 'cellMin') return n >= 3.0 && n <= 3.7;
+  if (k === 'cabinet' || k === 'module') return n >= 1 && n <= 32;
+  return true;
+}
+function mergeRow(a, b) { // a 缺的或明显不合理的，用 b 补
   const out = {};
-  for (const k in a) out[k] = a[k] || b[k] || '';
+  for (const k in a) out[k] = (a[k] && plausible(k, a[k])) ? a[k] : (b[k] || a[k] || '');
   return out;
 }
 function rowComplete(r) {
-  return ['cabinet','module','voltage','cellMax','cellMin','tempMax'].every(k => r[k]);
+  return ['cabinet','module','voltage','cellMax','cellMin','tempMax'].every(k => r[k] && plausible(k, r[k]));
 }
 // === parse end ===
 
@@ -220,14 +339,18 @@ async function getOcr(onProgress) {
   return ocrEngine;
 }
 
-async function ocrText(engine, canvas) {
+async function ocrLines(engine, canvas) {
   const res = await engine.ocr(canvas);
-  const lines = (res.src || []).slice().sort((a, b) => {
-    const ay = Math.min(...a.box.map(p => p[1])), by = Math.min(...b.box.map(p => p[1]));
-    const ax = Math.min(...a.box.map(p => p[0])), bx = Math.min(...b.box.map(p => p[0]));
-    return Math.abs(ay - by) > 10 ? ay - by : ax - bx;
+  return (res.src || []).map(l => {
+    const xs = l.box.map(p => p[0]), ys = l.box.map(p => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    const right = Math.max(...xs), bottom = Math.max(...ys);
+    return { text: l.text, x, right, cy: (y + bottom) / 2, h: bottom - y };
   });
-  return lines.map(l => l.text).join('\n');
+}
+function linesToText(lines) {
+  const items = lines.map(l => ({ text: normalizeOcr(l.text), x: l.x, cy: l.cy, h: l.h }));
+  return clusterRows(items).map(r => r.text).join('\n');
 }
 
 async function recognizeFiles(files) {
@@ -242,15 +365,15 @@ async function recognizeFiles(files) {
     for (const file of files) {
       $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}`;
       bar.style.width = (done / files.length * 100) + '%';
-      let text = await ocrText(engine, await toCanvas(file, false));
-      $('raw').textContent = text;
-      let row = parseBatteryText(text);
+      let lines = await ocrLines(engine, await toCanvas(file, false));
+      $('raw').textContent = linesToText(lines);
+      let row = parseBatteryLines(lines);
       if (!rowComplete(row)) {
         // 第一遍缺字段：裁剪屏幕区域再识别一遍，补缺
         $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}（补识别裁剪图）`;
-        const text2 = await ocrText(engine, await toCanvas(file, true));
-        $('raw').textContent += '\n--- 裁剪图 ---\n' + text2;
-        row = mergeRow(row, parseBatteryText(text2));
+        const lines2 = await ocrLines(engine, await toCanvas(file, true));
+        $('raw').textContent += '\n--- 裁剪图 ---\n' + linesToText(lines2);
+        row = mergeRow(row, parseBatteryLines(lines2));
       }
       addRow(row);
       if (rowComplete(row)) okCount++;
