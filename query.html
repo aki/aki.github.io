@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据查询</title>
+<style>
+body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;margin:16px;color:#222}
+h1{font-size:20px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+select,input{font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px}
+input{flex:1;min-width:180px}
+#info{color:#666;margin:8px 0}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;white-space:nowrap}
+th{background:#f3f4f6;position:sticky;top:0}
+tr:nth-child(even) td{background:#fafafa}
+mark{background:#ffe58a;padding:0}
+</style>
+</head>
+<body>
+<h1>数据查询</h1>
+<div class="bar">
+  <select id="dataset"></select>
+  <input id="q" type="search" placeholder="模糊查找，空格分隔多个条件，如：强电间 B01" autocomplete="off">
+</div>
+<div id="info">加载中…</div>
+<div class="wrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+<script>
+const LIMIT = 500;
+let fields = [], rows = [], datasetName = '';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function loadIndex() {
+  const idx = await (await fetch('datasets/index.json')).json();
+  $('dataset').innerHTML = idx.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
+  $('dataset').onchange = () => loadDataset(idx[+$('dataset').value]);
+  if (idx.length) loadDataset(idx[0]);
+  else $('info').textContent = '暂无数据集';
+}
+async function loadDataset(d) {
+  datasetName = d.name;
+  $('info').textContent = '加载中…';
+  const data = await (await fetch('datasets/' + encodeURIComponent(d.file))).json();
+  fields = data.fields; rows = data.rows;
+  render();
+}
+function highlight(text, terms) {
+  let out = esc(text);
+  for (const t of terms) {
+    if (!t) continue;
+    const re = new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'), 'gi');
+    out = out.replace(re, m => '<mark>' + m + '</mark>');
+  }
+  return out;
+}
+function render() {
+  const terms = $('q').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = rows.filter(r => {
+    const hay = r.join(' ').toLowerCase();
+    return terms.every(t => hay.includes(t));
+  });
+  $('thead').innerHTML = '<tr>' + fields.map(f=>`<th>${esc(f)}</th>`).join('') + '</tr>';
+  $('tbody').innerHTML = hits.slice(0, LIMIT).map(r =>
+    '<tr>' + r.map(c=>`<td>${highlight(c, terms)}</td>`).join('') + '</tr>').join('');
+  $('info').textContent = `${datasetName}：共 ${rows.length} 条，命中 ${hits.length} 条` +
+    (hits.length > LIMIT ? `，仅显示前 ${LIMIT} 条，请缩小查找范围` : '');
+}
+$('q').addEventListener('input', render);
+loadIndex().catch(e => $('info').textContent = '加载失败：' + e.message);
+</script>
+</body>
+</html>
