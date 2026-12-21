@@ -52,16 +52,21 @@
             opacity: 0; pointer-events: none; transition: opacity .2s;
         }
         #toTop.show { opacity: .95; pointer-events: auto; }
+        /* 周期标签 + 周期选择 + 重置：始终同一行，不换行 */
+        .period-row {
+            display: flex; flex-wrap: nowrap; align-items: center;
+            gap: 0.5rem; min-width: 0; max-width: 100%;
+        }
         .filter-label {
             font-weight: 500; color: #5d4a36; font-size: 0.9rem;
             background: #e8d9c8; padding: 0.25rem 0.8rem; border-radius: 30px;
-            white-space: nowrap;
+            white-space: nowrap; flex: none;
         }
         .period-select-wrapper {
             display: flex; align-items: center; gap: 0.2rem;
             background: #fffbf5; padding: 0.1rem 0.3rem 0.1rem 0.6rem;
             border-radius: 30px; border: 1px solid #d2bca5;
-            min-width: 0;
+            flex: 0 1 auto; min-width: 0;
         }
         .period-select {
             background: transparent; border: none;
@@ -70,14 +75,14 @@
             border-radius: 30px; cursor: pointer; font-weight: 500;
             appearance: none;
             background-image: none;
-            max-width: 8rem;
+            width: 100%; min-width: 0; max-width: 8rem;
             text-overflow: ellipsis;
         }
         .reset-btn {
             background: #fff3e0; border: 1px solid #d2bca5;
             color: #7c5e40; border-radius: 30px;
             padding: 0.35rem 0.8rem; font-size: 0.85rem;
-            font-weight: 500; cursor: pointer; white-space: nowrap;
+            font-weight: 500; cursor: pointer; white-space: nowrap; flex: none;
             transition: 0.15s;
         }
         .reset-btn:hover { background: #f5e5d2; }
@@ -184,9 +189,12 @@
             body { padding: 0.5rem; }
             .header { margin-bottom: 0.5rem; }
             .filter-bar { padding: 0.4rem 0.6rem; gap: 0.3rem; }
+            /* 手机上周期三件套独占一行：标签/重置固定宽，下拉自适应收缩 */
+            .period-row { flex: 1 1 100%; gap: 0.3rem; }
+            .period-select-wrapper { flex: 1 1 auto; }
             .filter-label { font-size: 0.75rem; padding: 0.15rem 0.5rem; }
             .reset-btn { font-size: 0.75rem; padding: 0.25rem 0.5rem; }
-            .period-select { font-size: 0.75rem; }
+            .period-select { font-size: 0.75rem; max-width: none; }
             .regex-wrapper { min-width: 60px; max-width: none; flex: 1 1 100%; }
             #regexInput { font-size: 0.75rem; min-width: 40px; }
             .count-badge { font-size: 0.7rem; padding: 0.1rem 0.6rem; }
@@ -196,8 +204,11 @@
             .period-badge { font-size: 0.55rem; padding: 0.1rem 0.5rem; }
         }
         @media (max-width: 400px) {
-            .filter-bar { flex-direction: column; align-items: stretch; width: 100%; }
-            .period-select-wrapper { justify-content: center; }
+            /* 窄屏也不拆周期行：只收紧间距，下拉继续收缩 */
+            .filter-bar { width: 100%; }
+            .period-row { gap: 0.25rem; }
+            .filter-label { padding: 0.15rem 0.4rem; }
+            .reset-btn { padding: 0.25rem 0.4rem; }
             .count-badge { text-align: center; }
         }
     </style>
@@ -244,7 +255,9 @@
             let controlsBuilt = false;
             let renderSeq = 0;
             let qrLibPromise = null;
-            const RENDER_LIMIT = 100;
+            // 首次打开（未筛选）默认显示 30 条；筛选后仍限量 100 条
+            const DEFAULT_RENDER_LIMIT = 30;
+            const FILTER_RENDER_LIMIT = 100;
             const CACHE_KEY = 'aki-index-data-v1';
             let periodSelect = null;
             let regexInput = null;
@@ -327,7 +340,9 @@
                     return;
                 }
 
-                const shown = items.slice(0, RENDER_LIMIT);
+                const isDefaultView = currentPeriod === null && currentRegex.trim() === '';
+                const renderLimit = isDefaultView ? DEFAULT_RENDER_LIMIT : FILTER_RENDER_LIMIT;
+                const shown = items.slice(0, renderLimit);
                 const frag = document.createDocumentFragment();
                 const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
                 shown.forEach(item => {
@@ -363,10 +378,10 @@
                     frag.appendChild(card);
                 });
                 grid.appendChild(frag);
-                if (items.length > RENDER_LIMIT) {
+                if (items.length > renderLimit) {
                     const note = document.createElement('div');
                     note.className = 'loading-placeholder';
-                    note.textContent = `仅显示前 ${RENDER_LIMIT} 条，共 ${items.length} 条，请用周期 / 正则缩小范围`;
+                    note.textContent = `仅显示前 ${renderLimit} 条，共 ${items.length} 条，请用周期 / 正则缩小范围`;
                     grid.appendChild(note);
                 }
 
@@ -457,7 +472,12 @@
 
             // ---------- 构建筛选条 ----------
             function buildFilterControls() {
-                filterBar.innerHTML = '<span class="filter-label">📅 周期</span>';
+                filterBar.innerHTML = '';
+
+                // 周期标签 + 周期选择 + 重置：包进同一行容器，始终不换行
+                const periodRow = document.createElement('div');
+                periodRow.className = 'period-row';
+                periodRow.innerHTML = '<span class="filter-label">📅 周期</span>';
 
                 // 1. 下拉容器
                 const selectWrapper = document.createElement('div');
@@ -466,13 +486,14 @@
                 selectEl.className = 'period-select';
                 selectEl.id = 'periodSelect';
                 selectWrapper.appendChild(selectEl);
-                filterBar.appendChild(selectWrapper);
+                periodRow.appendChild(selectWrapper);
 
                 // 2. 重置按钮
                 const resetBtn = document.createElement('button');
                 resetBtn.className = 'reset-btn';
                 resetBtn.textContent = '↺ 重置筛选';
-                filterBar.appendChild(resetBtn);
+                periodRow.appendChild(resetBtn);
+                filterBar.appendChild(periodRow);
 
                 // 3. 正则包装
                 const regexWrapper = document.createElement('div');
