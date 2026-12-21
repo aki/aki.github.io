@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>电池数据图片识别</title>
+<style>
+body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;margin:16px;color:#222}
+h1{font-size:20px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+button,label.btn{font-size:16px;padding:8px 14px;border:1px solid #bbb;border-radius:6px;background:#f3f4f6;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:#2563eb;border-color:#2563eb;color:#fff}
+#drop{border:2px dashed #bbb;border-radius:8px;padding:22px;text-align:center;color:#666;margin:10px 0}
+#drop.over{border-color:#2563eb;color:#2563eb;background:#eff6ff}
+#info{color:#666;margin:8px 0;white-space:pre-line}
+#prog{height:8px;background:#eee;border-radius:4px;overflow:hidden;display:none;margin:8px 0}
+#prog>div{height:100%;width:0;background:#2563eb;transition:width .2s}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid #ddd;padding:4px 6px;text-align:left;white-space:nowrap}
+th{background:#f3f4f6;padding:6px 8px}
+td input{width:86px;font-size:15px;padding:5px;border:1px solid transparent;border-radius:4px;background:transparent}
+td input:focus{border-color:#2563eb;background:#fff;outline:none}
+td input.bad{background:#fee2e2;border-color:#fca5a5}
+tr:nth-child(even) td{background:#fafafa}
+.del{padding:2px 8px;font-size:14px;color:#b91c1c}
+details{margin:10px 0;color:#666}
+pre{white-space:pre-wrap;word-break:break-all;background:#fafafa;border:1px solid #eee;padding:8px;font-size:12px}
+.hint{color:#666;font-size:13px}
+</style>
+</head>
+<body>
+<h1>电池数据图片识别</h1>
+<p class="hint">华为 SmartLi 屏幕照片，一图一行。选多张图片批量识别，红格是没识别出的，点格子可改。识别在手机/电脑浏览器本地完成，图片不上传。首次识别要下载中文识别包（约几 MB），稍等。</p>
+<div id="drop">把图片拖到这里，或点下面按钮选择（也可直接粘贴图片）</div>
+<div class="bar">
+  <label class="btn primary" for="files" style="color:#fff">选择图片</label>
+  <input id="files" type="file" accept="image/*" multiple hidden>
+  <button id="addRow" type="button">加一行</button>
+  <button id="sortBtn" type="button">按柜号/模块号排序</button>
+  <button id="clearBtn" type="button">清空</button>
+  <button id="xlsxBtn" type="button" class="primary">导出 Excel</button>
+  <button id="csvBtn" type="button">导出 CSV</button>
+</div>
+<div id="prog"><div></div></div>
+<div id="info"></div>
+<div class="wrap"><table>
+<thead><tr><th>柜号</th><th>模块号</th><th>模块电压</th><th>电芯最高电压</th><th>电芯最低电压</th><th>电芯最高温度</th><th></th></tr></thead>
+<tbody id="tbody"></tbody>
+</table></div>
+<details><summary>最近一次识别原文（调试用）</summary><pre id="raw"></pre></details>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+// === parse start ===
+// 模板解析：从 OCR 原文提取一行电池数据，识别不到的字段留空字符串
+function normalizeOcr(text) {
+  let t = String(text || '');
+  // 全角转半角
+  t = t.replace(/[！-～]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  t = t.replace(/。/g, '.').replace(/[：:]/g, ':');
+  // 去掉所有空白（中文标签常被拆开，如"电 池 柜 1"、"68 . 20"）
+  t = t.replace(/\s+/g, '');
+  return t;
+}
+function cleanNum(s) {
+  if (!s) return '';
+  // 数字里的常见 OCR 误读
+  s = s.replace(/[OoQ]/g, '0').replace(/[lI|]/g, '1').replace(/S/g, '5');
+  s = s.replace(/^[.,]+|[.,]+$/g, '');
+  // 逗号当小数点：3,412 / 68,20
+  if (/^\d+,\d+$/.test(s)) s = s.replace(',', '.');
+  else s = s.replace(/,/g, '');
+  // 多个小数点只留第一个
+  const parts = s.split('.');
+  if (parts.length > 2) s = parts[0] + '.' + parts.slice(1).join('');
+  return s;
+}
+// 按量程修正并格式化：缺小数点时补（3412->3.412，6820->68.20，264->26.4）
+function fixNum(s, min, max, decimals) {
+  s = cleanNum(s);
+  if (!s) return '';
+  let v = parseFloat(s);
+  if (!isFinite(v)) return '';
+  if (v > max && s.indexOf('.') < 0) {
+    // 整数且超量程：按小数位缩放
+    v = v / Math.pow(10, decimals);
+  }
+  if (v < min || v > max) return '';
+  return v.toFixed(decimals);
+}
+const NUM = '([0-9OoQlI|S][0-9OoQlI|S.,]*)';
+function parseBatteryText(text) {
+  const t = normalizeOcr(text);
+  const row = { cabinet: '', module: '', voltage: '', cellMax: '', cellMin: '', tempMax: '' };
+  let m = t.match(/电池[柜相拒](\d+)/);
+  if (m) row.cabinet = '电池柜' + parseInt(m[1], 10);
+  m = t.match(/电池模[块快](\d+)/);
+  if (m) row.module = '电池模块' + parseInt(m[1], 10);
+  m = t.match(new RegExp('电[芯蕊心]最[高商]电压[^0-9OoQlI|S]{0,8}' + NUM));
+  if (m) row.cellMax = fixNum(m[1], 2, 5, 3);
+  m = t.match(new RegExp('电[芯蕊心]最[低底]电压[^0-9OoQlI|S]{0,8}' + NUM));
+  if (m) row.cellMin = fixNum(m[1], 2, 5, 3);
+  m = t.match(new RegExp('电[芯蕊心]最[高商]温度[^0-9OoQlI|S]{0,8}' + NUM));
+  if (m) row.tempMax = fixNum(m[1], -20, 80, 1);
+  // 模块电压：单独的"电压"，排除"最高电压/最低电压"里的
+  const re = new RegExp('电压[^0-9OoQlI|S]{0,8}' + NUM, 'g');
+  while ((m = re.exec(t)) !== null) {
+    const before = t.slice(Math.max(0, m.index - 2), m.index);
+    if (/[高低]$/.test(before) || /最高$|最低$/.test(before)) continue;
+    const v = fixNum(m[1], 10, 200, 2);
+    if (v) { row.voltage = v; break; }
+  }
+  return row;
+}
+function mergeRow(a, b) { // a 缺的用 b 补
+  const out = {};
+  for (const k in a) out[k] = a[k] || b[k] || '';
+  return out;
+}
+function rowComplete(r) {
+  return ['cabinet','module','voltage','cellMax','cellMin','tempMax'].every(k => r[k]);
+}
+// === parse end ===
+
+const $ = id => document.getElementById(id);
+const FIELDS = ['cabinet','module','voltage','cellMax','cellMin','tempMax'];
+const HEAD = ['柜号','模块号','模块电压','电芯最高电压','电芯最低电压','电芯最高温度'];
+
+function addRow(r) {
+  r = r || { cabinet:'', module:'', voltage:'', cellMax:'', cellMin:'', tempMax:'' };
+  const tr = document.createElement('tr');
+  for (const k of FIELDS) {
+    const td = document.createElement('td');
+    const inp = document.createElement('input');
+    inp.value = r[k] || '';
+    inp.dataset.k = k;
+    if (!inp.value) inp.classList.add('bad');
+    inp.addEventListener('input', () => inp.classList.toggle('bad', !inp.value.trim()));
+    td.appendChild(inp);
+    tr.appendChild(td);
+  }
+  const td = document.createElement('td');
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'del'; del.textContent = '删';
+  del.onclick = () => tr.remove();
+  td.appendChild(del);
+  tr.appendChild(td);
+  $('tbody').appendChild(tr);
+  return tr;
+}
+function readRows() {
+  return [...$('tbody').querySelectorAll('tr')].map(tr =>
+    [...tr.querySelectorAll('input')].map(i => i.value.trim()));
+}
+
+// 图片预处理：可选裁剪 -> 放大到约2000宽 -> 灰度 -> 对比度拉伸
+async function preprocess(file, crop) {
+  const bmp = await createImageBitmap(file);
+  let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
+  if (crop) { // 照片里屏幕大致区域
+    sx = bmp.width * 0.02; sy = bmp.height * 0.30;
+    sw = bmp.width * 0.96; sh = bmp.height * 0.46;
+  }
+  const scale = Math.min(2.5, Math.max(1, 2000 / sw));
+  const w = Math.round(sw * scale), h = Math.round(sh * scale);
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    const g = (d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114) | 0;
+    gray[j] = g; hist[g]++;
+  }
+  // 1% / 99% 分位做对比度拉伸
+  const total = w * h;
+  let lo = 0, hi = 255, acc = 0;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > total * 0.01) { lo = i; break; } }
+  acc = 0;
+  for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > total * 0.01) { hi = i; break; } }
+  const range = Math.max(1, hi - lo);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    let g = (gray[j] - lo) * 255 / range;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    d[i] = d[i+1] = d[i+2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
+let worker = null, busy = false;
+async function getWorker(onProgress) {
+  if (worker) return worker;
+  worker = await Tesseract.createWorker('chi_sim+eng', 1, {
+    logger: m => { if (m.status === 'recognizing text') onProgress(m.progress); }
+  });
+  await worker.setParameters({ tessedit_pageseg_mode: '6' });
+  return worker;
+}
+
+async function recognizeFiles(files) {
+  files = [...files].filter(f => f.type.startsWith('image/'));
+  if (!files.length || busy) return;
+  busy = true;
+  $('prog').style.display = 'block';
+  const bar = $('prog').firstElementChild;
+  let done = 0, okCount = 0;
+  try {
+    for (const file of files) {
+      $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}（首次要下载识别包，请等）`;
+      const wk = await getWorker(p => {
+        bar.style.width = ((done + p) / files.length * 100) + '%';
+      });
+      let { data } = await wk.recognize(await preprocess(file, false));
+      $('raw').textContent = data.text;
+      let row = parseBatteryText(data.text);
+      if (!rowComplete(row)) {
+        // 第一遍缺字段：裁剪屏幕区域放大再识别一遍，补缺
+        $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}（补识别裁剪图）`;
+        const r2 = await wk.recognize(await preprocess(file, true));
+        $('raw').textContent += '\n--- 裁剪图 ---\n' + r2.data.text;
+        row = mergeRow(row, parseBatteryText(r2.data.text));
+      }
+      addRow(row);
+      if (rowComplete(row)) okCount++;
+      done++;
+      bar.style.width = (done / files.length * 100) + '%';
+    }
+    $('info').textContent = `完成 ${done} 张，其中 ${okCount} 张字段齐全` +
+      (done > okCount ? '，红格需手动补/改' : '') + '。核对后导出。';
+  } catch (e) {
+    $('info').textContent = '识别失败：' + e.message + '（检查网络，识别包要从 CDN 下载）';
+    worker = null;
+  } finally {
+    busy = false;
+    setTimeout(() => { $('prog').style.display = 'none'; bar.style.width = '0'; }, 600);
+  }
+}
+
+$('files').addEventListener('change', e => { recognizeFiles(e.target.files); e.target.value = ''; });
+const drop = $('drop');
+drop.addEventListener('click', () => $('files').click());
+['dragover','dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => recognizeFiles(e.dataTransfer.files));
+addEventListener('paste', e => {
+  const files = [...(e.clipboardData || {}).files || []];
+  if (files.length) recognizeFiles(files);
+});
+
+$('addRow').onclick = () => addRow();
+$('clearBtn').onclick = () => { if (confirm('清空表格？')) $('tbody').innerHTML = ''; };
+$('sortBtn').onclick = () => {
+  const rows = readRows().sort((a, b) => {
+    const num = s => parseInt((s.match(/\d+/) || [0])[0], 10);
+    return num(a[0]) - num(b[0]) || num(a[1]) - num(b[1]);
+  });
+  $('tbody').innerHTML = '';
+  rows.forEach(r => addRow(Object.fromEntries(FIELDS.map((k, i) => [k, r[i]]))));
+};
+
+function stamp() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+$('csvBtn').onclick = () => {
+  const rows = readRows();
+  if (!rows.length) { alert('表格是空的'); return; }
+  const csv = '\ufeff' + [HEAD, ...rows]
+    .map(r => r.map(c => /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c).join(','))
+    .join('\r\n');
+  download(new Blob([csv], { type: 'text/csv;charset=utf-8' }), '电池数据_' + stamp() + '.csv');
+};
+$('xlsxBtn').onclick = () => {
+  const rows = readRows();
+  if (!rows.length) { alert('表格是空的'); return; }
+  if (typeof XLSX === 'undefined') { // SheetJS CDN 没加载到，退回 CSV
+    alert('Excel 组件没加载到，先导出 CSV（Excel 可直接打开）');
+    $('csvBtn').click();
+    return;
+  }
+  const aoa = [HEAD, ...rows.map(r => r.map((c, i) => i >= 2 && c !== '' && isFinite(+c) ? +c : c))];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = HEAD.map(() => ({ wch: 16 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '电池组运行数据');
+  XLSX.writeFile(wb, '电池数据_' + stamp() + '.xlsx');
+};
+</script>
+</body>
+</html>
