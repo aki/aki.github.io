@@ -32,7 +32,7 @@ pre{white-space:pre-wrap;word-break:break-all;background:#fafafa;border:1px soli
 </head>
 <body>
 <h1>电池数据图片识别</h1>
-<p class="hint">华为 SmartLi 屏幕照片，一图一行。先填房间号（整批共用，自动带入每行首列），选多张图片批量识别，红格是没识别出的，点格子可改。核对后点「复制表格」，粘贴到 Excel/WPS 自动分列。识别在浏览器本地完成，图片不上传。首次识别要下载中文识别包（约几 MB），稍等。</p>
+<p class="hint">华为 SmartLi 屏幕照片，一图一行。先填房间号（整批共用，自动带入每行首列），选多张图片批量识别，红格是没识别出的，点格子可改。核对后点「复制表格」，粘贴到 Excel/WPS 自动分列。识别在浏览器本地完成，图片不上传。首次识别要下载识别包（约几 MB），稍等。</p>
 <div id="drop">把图片拖到这里，或点下面按钮选择（也可直接粘贴图片）</div>
 <div class="bar">
   <input id="room" type="text" placeholder="房间号，如 D16-B01-562R" autocomplete="off" style="font-size:16px;padding:8px;border:1px solid #bbb;border-radius:6px;flex:1;min-width:180px">
@@ -105,17 +105,17 @@ function parseBatteryText(text) {
   m = t.match(/电池模[块快](\d+)/);
   if (m) row.module = '电池模块' + parseInt(m[1], 10);
   m = t.match(new RegExp('电[芯蕊心]最[高商]电压[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.cellMax = fixNum(m[1], 2, 5, 3);
+  if (m) row.cellMax = fixNum(m[1], 3.0, 3.7, 3);
   m = t.match(new RegExp('电[芯蕊心]最[低底]电压[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.cellMin = fixNum(m[1], 2, 5, 3);
+  if (m) row.cellMin = fixNum(m[1], 3.0, 3.7, 3);
   m = t.match(new RegExp('电[芯蕊心]最[高商]温度[^0-9OoQlI|S]{0,8}' + NUM));
-  if (m) row.tempMax = fixNum(m[1], -20, 80, 1);
+  if (m) row.tempMax = fixNum(m[1], 0, 60, 1);
   // 模块电压：单独的"电压"，排除"最高电压/最低电压"里的
   const re = new RegExp('电压[^0-9OoQlI|S]{0,8}' + NUM, 'g');
   while ((m = re.exec(t)) !== null) {
     const before = t.slice(Math.max(0, m.index - 2), m.index);
     if (/[高低]$/.test(before) || /最高$|最低$/.test(before)) continue;
-    const v = fixNum(m[1], 10, 200, 2);
+    const v = fixNum(m[1], 50, 80, 2);
     if (v) { row.voltage = v; break; }
   }
   return row;
@@ -127,6 +127,47 @@ function mergeRow(a, b) { // a 缺的用 b 补
 }
 function rowComplete(r) {
   return ['cabinet','module','voltage','cellMax','cellMin','tempMax'].every(k => r[k]);
+}
+
+// 数字专用识别结果解析：words 为 [{text, y}]，按量程+上下顺序选取
+function parseDigitWords(words) {
+  const row = { cabinet: '', module: '', voltage: '', cellMax: '', cellMin: '', tempMax: '' };
+  // 合并被拆开的小数：同行相邻的 "68" "20" / "3" "412"
+  const ws = words.slice().sort((a, b) => a.y - b.y || a.x - b.x);
+  const merged = [];
+  for (let i = 0; i < ws.length; i++) {
+    const a = ws[i], b = ws[i + 1];
+    if (b && Math.abs(a.y - b.y) < 14 && /^\d{1,3}$/.test(a.text) && /^\d{1,3}$/.test(b.text) &&
+        b.x - (a.x + (a.w || 0)) < 40) {
+      merged.push({ text: a.text + '.' + b.text, y: a.y, x: a.x });
+      i++;
+    } else merged.push(a);
+  }
+  const cands = [];
+  for (const w of merged) {
+    const t = cleanNum(w.text);
+    if (!/^\d+(\.\d+)?$/.test(t)) continue;
+    cands.push({ t, v: parseFloat(t), y: w.y });
+  }
+  cands.sort((a, b) => a.y - b.y);
+  // 模块电压 50-80
+  const volts = cands.filter(c => c.v >= 50 && c.v <= 80);
+  const volt = volts.find(c => /\.\d{2}$/.test(c.t)) || volts[0];
+  if (volt) row.voltage = fixNum(volt.t, 50, 80, 2);
+  // 电芯电压 3.0-3.7：按顺序前两个（缺小数点 3412 也算）
+  const cells = cands.filter(c => {
+    const v = c.v > 100 ? c.v / 1000 : c.v;
+    return v >= 3.0 && v <= 3.7;
+  });
+  if (cells[0]) row.cellMax = fixNum(cells[0].t, 3.0, 3.7, 3);
+  if (cells[1]) row.cellMin = fixNum(cells[1].t, 3.0, 3.7, 3);
+  // 温度 0-60 一位小数：在电芯电压之后，优先带小数点的
+  const afterY = cells.length ? cells[cells.length - 1].y : -1;
+  const temps = cands.filter(c => c.y > afterY && c.v > 0 && c.v <= 60 &&
+    !(c.v >= 50 && c.v <= 80 && c.t === row.voltage));
+  const temp = temps.find(c => /\.\d$/.test(c.t)) || temps[0];
+  if (temp) row.tempMax = fixNum(temp.t, 0, 60, 1);
+  return row;
 }
 // === parse end ===
 
@@ -162,52 +203,142 @@ function readRows() {
     [...tr.querySelectorAll('input')].map(i => i.value.trim()));
 }
 
-// 图片预处理：可选裁剪 -> 放大到约2000宽 -> 灰度 -> 对比度拉伸
-async function preprocess(file, crop) {
-  const bmp = await createImageBitmap(file);
-  let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
-  if (crop) { // 照片里屏幕大致区域
-    sx = bmp.width * 0.02; sy = bmp.height * 0.30;
-    sw = bmp.width * 0.96; sh = bmp.height * 0.46;
+// 定位屏幕区域：找蓝色标题栏（首个强蓝行）定顶边，亮区定左右/底边
+async function detectScreen(bmp) {
+  const W = 384, H = Math.max(1, Math.round(384 * bmp.height / bmp.width));
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
+  const blueRow = new Float32Array(H), brightRow = new Float32Array(H), brightCol = new Float32Array(W);
+  for (let y = 0; y < H; y++) {
+    let blue = 0, bright = 0;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, r = d[i], g = d[i+1], b = d[i+2];
+      if (b > 120 && b - r > 40 && b - g > 10) blue++;
+      if (r + g + b > 450) { bright++; brightCol[x]++; }
+    }
+    blueRow[y] = blue / W; brightRow[y] = bright / W;
   }
-  const scale = Math.min(2.5, Math.max(1, 2000 / sw));
+  let top = -1;
+  for (let y = 0; y < H; y++) if (blueRow[y] > 0.45) { top = y; break; }
+  if (top < 0) return null;
+  let bottom = top;
+  for (let y = top; y < H; y++) if (brightRow[y] > 0.3 || blueRow[y] > 0.2) bottom = y;
+  let left = 0, right = W - 1;
+  while (left < W && brightCol[left] / H < 0.15) left++;
+  while (right > 0 && brightCol[right] / H < 0.15) right--;
+  if (bottom - top < H * 0.1 || right - left < W * 0.4) return null;
+  return { x: left / W, y: top / H, w: (right - left) / W, h: (bottom - top) / H };
+}
+
+// 裁剪（相对屏幕的比例）-> 放大 -> 灰度拉伸 / 自适应二值化
+function makeCanvas(bmp, screen, rel, mode) {
+  const sx = (screen.x + rel.x * screen.w) * bmp.width;
+  const sy = (screen.y + rel.y * screen.h) * bmp.height;
+  const sw = rel.w * screen.w * bmp.width;
+  const sh = rel.h * screen.h * bmp.height;
+  const scale = Math.min(3.5, Math.max(1.5, 1800 / sw));
   const w = Math.round(sw * scale), h = Math.round(sh * scale);
-  const cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d');
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
   ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
-  const hist = new Uint32Array(256);
+  const img = ctx.getImageData(0, 0, w, h), d = img.data;
   const gray = new Uint8Array(w * h);
-  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-    const g = (d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114) | 0;
-    gray[j] = g; hist[g]++;
-  }
-  // 1% / 99% 分位做对比度拉伸
-  const total = w * h;
-  let lo = 0, hi = 255, acc = 0;
-  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > total * 0.01) { lo = i; break; } }
-  acc = 0;
-  for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > total * 0.01) { hi = i; break; } }
-  const range = Math.max(1, hi - lo);
-  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-    let g = (gray[j] - lo) * 255 / range;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    d[i] = d[i+1] = d[i+2] = g;
+  for (let i = 0, j = 0; i < d.length; i += 4, j++)
+    gray[j] = (d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114) | 0;
+  if (mode === 'binary') {
+    // 积分图自适应阈值，抗屏幕反光/摩尔纹
+    const integ = new Float64Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let rowSum = 0;
+      for (let x = 0; x < w; x++) {
+        rowSum += gray[y * w + x];
+        integ[(y + 1) * (w + 1) + x + 1] = integ[y * (w + 1) + x + 1] + rowSum;
+      }
+    }
+    const R = 24, C = 14;
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1);
+        const sum = integ[y1 * (w + 1) + x1] - integ[y0 * (w + 1) + x1] -
+                    integ[y1 * (w + 1) + x0] + integ[y0 * (w + 1) + x0];
+        const mean = sum / ((x1 - x0) * (y1 - y0));
+        const v = gray[y * w + x] < mean - C ? 0 : 255;
+        const i = (y * w + x) * 4;
+        d[i] = d[i+1] = d[i+2] = v;
+      }
+    }
+  } else {
+    const hist = new Uint32Array(256);
+    for (const g of gray) hist[g]++;
+    const total = w * h;
+    let lo = 0, hi = 255, acc = 0;
+    for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > total * 0.01) { lo = i; break; } }
+    acc = 0;
+    for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > total * 0.01) { hi = i; break; } }
+    const range = Math.max(1, hi - lo);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+      let g = (gray[j] - lo) * 255 / range;
+      d[i] = d[i+1] = d[i+2] = g < 0 ? 0 : g > 255 ? 255 : g;
+    }
   }
   ctx.putImageData(img, 0, 0);
   return cv;
 }
 
-let worker = null, busy = false;
-async function getWorker(onProgress) {
-  if (worker) return worker;
-  worker = await Tesseract.createWorker('chi_sim+eng', 1, {
-    logger: m => { if (m.status === 'recognizing text') onProgress(m.progress); }
+let engWorker = null, chiWorker = null, busy = false, progressCb = null;
+async function getEngWorker() {
+  if (engWorker) return engWorker;
+  engWorker = await Tesseract.createWorker('eng', 1, {
+    logger: m => { if (m.status === 'recognizing text' && progressCb) progressCb(m.progress); }
   });
-  await worker.setParameters({ tessedit_pageseg_mode: '6' });
-  return worker;
+  await engWorker.setParameters({
+    tessedit_pageseg_mode: '6',
+    tessedit_char_whitelist: '0123456789.',
+    preserve_interword_spaces: '1'
+  });
+  return engWorker;
+}
+async function getChiWorker() {
+  if (chiWorker) return chiWorker;
+  chiWorker = await Tesseract.createWorker('chi_sim+eng', 1, {
+    logger: m => { if (m.status === 'recognizing text' && progressCb) progressCb(m.progress); }
+  });
+  await chiWorker.setParameters({ tessedit_pageseg_mode: '6' });
+  return chiWorker;
+}
+
+async function recognizeOne(file) {
+  const bmp = await createImageBitmap(file);
+  const screen = await detectScreen(bmp) || { x: 0.02, y: 0.30, w: 0.96, h: 0.46 };
+  let rawLog = '';
+  // 1) 数值列：eng + 数字白名单 + 二值化
+  const eng = await getEngWorker();
+  const valCanvas = makeCanvas(bmp, screen, { x: 0.58, y: 0.16, w: 0.34, h: 0.80 }, 'binary');
+  const r1 = await eng.recognize(valCanvas);
+  rawLog += '--- 数值列(eng白名单) ---\n' + r1.data.text;
+  const words = (r1.data.words || []).map(w => ({
+    text: w.text, x: w.bbox.x0, y: w.bbox.y0, w: w.bbox.x1 - w.bbox.x0
+  }));
+  let row = parseDigitWords(words);
+  // 2) 标题行：中文包认柜号/模块号
+  const chi = await getChiWorker();
+  const titleCanvas = makeCanvas(bmp, screen, { x: 0.20, y: 0.06, w: 0.78, h: 0.24 }, 'gray');
+  const r2 = await chi.recognize(titleCanvas);
+  rawLog += '\n--- 标题行 ---\n' + r2.data.text;
+  row = mergeRow(row, parseBatteryText(r2.data.text));
+  // 3) 还缺字段：整屏中文识别补缺
+  if (!rowComplete(row)) {
+    const fullCanvas = makeCanvas(bmp, screen, { x: 0, y: 0, w: 1, h: 1 }, 'gray');
+    const r3 = await chi.recognize(fullCanvas);
+    rawLog += '\n--- 整屏补识别 ---\n' + r3.data.text;
+    row = mergeRow(row, parseBatteryText(r3.data.text));
+  }
+  $('raw').textContent = rawLog;
+  return row;
 }
 
 async function recognizeFiles(files) {
@@ -220,31 +351,20 @@ async function recognizeFiles(files) {
   try {
     for (const file of files) {
       $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}（首次要下载识别包，请等）`;
-      const wk = await getWorker(p => {
-        bar.style.width = ((done + p) / files.length * 100) + '%';
-      });
-      let { data } = await wk.recognize(await preprocess(file, false));
-      $('raw').textContent = data.text;
-      let row = parseBatteryText(data.text);
-      if (!rowComplete(row)) {
-        // 第一遍缺字段：裁剪屏幕区域放大再识别一遍，补缺
-        $('info').textContent = `识别中 ${done + 1}/${files.length}：${file.name}（补识别裁剪图）`;
-        const r2 = await wk.recognize(await preprocess(file, true));
-        $('raw').textContent += '\n--- 裁剪图 ---\n' + r2.data.text;
-        row = mergeRow(row, parseBatteryText(r2.data.text));
-      }
+      progressCb = p => { bar.style.width = ((done + Math.min(p, 0.95)) / files.length * 100) + '%'; };
+      const row = await recognizeOne(file);
       addRow(row);
       if (rowComplete(row)) okCount++;
       done++;
       bar.style.width = (done / files.length * 100) + '%';
     }
     $('info').textContent = `完成 ${done} 张，其中 ${okCount} 张字段齐全` +
-      (done > okCount ? '，红格需手动补/改' : '') + '。核对后导出。';
+      (done > okCount ? '，红格需手动补/改' : '') + '。核对后复制/导出。';
   } catch (e) {
     $('info').textContent = '识别失败：' + e.message + '（检查网络，识别包要从 CDN 下载）';
-    worker = null;
+    engWorker = chiWorker = null;
   } finally {
-    busy = false;
+    busy = false; progressCb = null;
     setTimeout(() => { $('prog').style.display = 'none'; bar.style.width = '0'; }, 600);
   }
 }
