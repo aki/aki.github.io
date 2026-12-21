@@ -172,6 +172,15 @@
             border-top: 1px solid #e8d9c8; padding-top: 1.5rem;
         }
 
+        .show-more-btn {
+            grid-column: 1 / -1; justify-self: center;
+            background: #fff3e0; border: 1px solid #d2bca5;
+            color: #7c5e40; border-radius: 30px;
+            padding: 0.6rem 2rem; font-size: 0.95rem;
+            font-weight: 500; cursor: pointer; transition: 0.15s;
+        }
+        .show-more-btn:hover { background: #f5e5d2; }
+
         .loading-placeholder, .error-message {
             grid-column: 1 / -1; padding: 2rem 1rem;
             font-size: 1rem; color: #7c6b58; text-align: center;
@@ -251,9 +260,13 @@
             let controlsBuilt = false;
             let renderSeq = 0;
             let qrLibPromise = null;
-            // 首次打开（未筛选）默认显示 30 条；筛选后仍限量 100 条
+            // 首次打开（未筛选）默认显示 30 条，筛选后 100 条起；
+            // 点「显示更多」每次多显示 70 条，直到全部显示
             const DEFAULT_RENDER_LIMIT = 30;
             const FILTER_RENDER_LIMIT = 100;
+            const RENDER_STEP = 70;
+            let visibleLimit = DEFAULT_RENDER_LIMIT;
+            let lastFilterKey = null;
             const CACHE_KEY = 'aki-index-data-v1';
             let periodSelect = null;
             let regexInput = null;
@@ -337,7 +350,13 @@
                 }
 
                 const isDefaultView = currentPeriod === null && currentRegex.trim() === '';
-                const renderLimit = isDefaultView ? DEFAULT_RENDER_LIMIT : FILTER_RENDER_LIMIT;
+                // 筛选条件变化时回到起始条数；后台刷新/自检重渲染不重置已展开的条数
+                const filterKey = (currentPeriod || '') + '|' + currentRegex.trim();
+                if (filterKey !== lastFilterKey) {
+                    lastFilterKey = filterKey;
+                    visibleLimit = isDefaultView ? DEFAULT_RENDER_LIMIT : FILTER_RENDER_LIMIT;
+                }
+                const renderLimit = visibleLimit;
                 const shown = items.slice(0, renderLimit);
                 const frag = document.createDocumentFragment();
                 const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
@@ -375,10 +394,15 @@
                 });
                 grid.appendChild(frag);
                 if (items.length > renderLimit) {
-                    const note = document.createElement('div');
-                    note.className = 'loading-placeholder';
-                    note.textContent = `仅显示前 ${renderLimit} 条，共 ${items.length} 条，请用周期 / 正则缩小范围`;
-                    grid.appendChild(note);
+                    const moreBtn = document.createElement('button');
+                    moreBtn.type = 'button';
+                    moreBtn.className = 'show-more-btn';
+                    moreBtn.textContent = '显示更多';
+                    moreBtn.addEventListener('click', () => {
+                        visibleLimit += RENDER_STEP;
+                        renderQRCards(items);
+                    });
+                    grid.appendChild(moreBtn);
                 }
 
                 // 库就绪后统一填充本代卡片；加载失败/超时自动重试一次，
