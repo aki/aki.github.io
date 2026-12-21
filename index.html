@@ -237,19 +237,71 @@
             let regexInput = null;
             let countSpan = null;
 
-            // ---------- 二维码库按需加载 ----------
+            // ---------- 二维码库按需加载（带超时，失败可重试） ----------
             function loadQrLib() {
                 if (window.qrcode) return Promise.resolve();
                 if (!qrLibPromise) {
                     qrLibPromise = new Promise((resolve, reject) => {
                         const sc = document.createElement('script');
+                        let settled = false;
+                        const timer = setTimeout(() => {
+                            if (settled) return;
+                            settled = true;
+                            qrLibPromise = null;
+                            sc.remove();
+                            reject(new Error('qrcode.min.js 加载超时'));
+                        }, 20000);
                         sc.src = 'qrcode.min.js';
-                        sc.onload = resolve;
-                        sc.onerror = () => { qrLibPromise = null; reject(new Error('qrcode.min.js 加载失败')); };
+                        sc.onload = () => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            if (window.qrcode) resolve();
+                            else { qrLibPromise = null; reject(new Error('qrcode.min.js 未提供 qrcode')); }
+                        };
+                        sc.onerror = () => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            qrLibPromise = null;
+                            reject(new Error('qrcode.min.js 加载失败'));
+                        };
                         document.head.appendChild(sc);
                     });
                 }
                 return qrLibPromise;
+            }
+
+            // 生成一张二维码图片。用 <img>（dataURL）而非 <canvas> 承载：
+            // 页面放后台/锁屏几分钟后浏览器会回收 canvas 位图且不重绘，回来变空白；
+            // img 的源数据保留在 DOM 里，浏览器能自行重新解码显示。
+            function makeQrImg(code, room) {
+                const qr = qrcode(0, 'M');
+                qr.addData(code);
+                qr.make();
+                const cellSize = 4;
+                const size = qr.getModuleCount();
+                const canvas = document.createElement('canvas');
+                canvas.width = size * cellSize;
+                canvas.height = size * cellSize;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#fcf8f0';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#5d4a36';
+                for (let row = 0; row < size; row++) {
+                    for (let col = 0; col < size; col++) {
+                        if (qr.isDark(row, col)) {
+                            ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
+                        }
+                    }
+                }
+                const img = document.createElement('img');
+                img.className = 'qr-img';
+                img.alt = room || '二维码';
+                img.width = canvas.width;
+                img.height = canvas.height;
+                img.src = canvas.toDataURL('image/png');
+                return img;
             }
 
             // ---------- 渲染卡片（限量，避免一次建 804 张卡+二维码） ----------
@@ -264,6 +316,7 @@
 
                 const shown = items.slice(0, RENDER_LIMIT);
                 const frag = document.createDocumentFragment();
+                const qrJobs = []; // {wrapper, code, room}，库就绪后统一填充
                 shown.forEach(item => {
                     const room = item.room || '未命名会议室';
                     const code = item.code || '';
@@ -279,41 +332,7 @@
                         qrWrapper.innerHTML = `<span style="font-size:2rem; color:#b3563b;">⚠️</span>`;
                     } else {
                         qrWrapper.innerHTML = `<span style="color:#b9a792;">…</span>`;
-                        loadQrLib().then(() => {
-                        if (seq !== renderSeq) return;
-                        try {
-                            qrWrapper.innerHTML = '';
-                            const qr = qrcode(0, 'M');
-                            qr.addData(code);
-                            qr.make();
-
-                            const canvas = document.createElement('canvas');
-                            const cellSize = 4;
-                            const size = qr.getModuleCount();
-                            canvas.width = size * cellSize;
-                            canvas.height = size * cellSize;
-
-                            const ctx = canvas.getContext('2d');
-                            ctx.fillStyle = '#fcf8f0';
-                            ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-                            ctx.fillStyle = '#5d4a36';
-                            for (let row = 0; row < size; row++) {
-                                for (let col = 0; col < size; col++) {
-                                    if (qr.isDark(row, col)) {
-                                        ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
-                                    }
-                                }
-                            }
-                            qrWrapper.appendChild(canvas);
-                        } catch (e) {
-                            console.warn('二维码生成失败', e);
-                            qrWrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
-                        }
-                        }).catch(e => {
-                            console.warn(e);
-                            if (seq === renderSeq) qrWrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
-                        });
+                        qrJobs.push({ wrapper: qrWrapper, code: code, room: room });
                     }
 
                     card.appendChild(qrWrapper);
@@ -336,6 +355,40 @@
                     note.className = 'loading-placeholder';
                     note.textContent = `仅显示前 ${RENDER_LIMIT} 条，共 ${items.length} 条，请用周期 / 正则缩小范围`;
                     grid.appendChild(note);
+                }
+
+                // 库就绪后统一填充本代卡片；加载失败/超时自动重试一次，
+                // 避免弱网下占位符一直挂着。代次不符（已重渲染）直接放弃。
+                if (qrJobs.length) {
+                    const fill = () => {
+                        if (seq !== renderSeq) return;
+                        qrJobs.forEach(job => {
+                            if (!job.wrapper.isConnected) return;
+                            try {
+                                job.wrapper.innerHTML = '';
+                                job.wrapper.appendChild(makeQrImg(job.code, job.room));
+                            } catch (e) {
+                                console.warn('二维码生成失败', e);
+                                job.wrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
+                            }
+                        });
+                    };
+                    loadQrLib().then(fill).catch(e => {
+                        console.warn(e);
+                        if (seq !== renderSeq) return;
+                        setTimeout(() => {
+                            if (seq !== renderSeq) return;
+                            loadQrLib().then(fill).catch(e2 => {
+                                console.warn(e2);
+                                if (seq !== renderSeq) return;
+                                qrJobs.forEach(job => {
+                                    if (job.wrapper.isConnected) {
+                                        job.wrapper.innerHTML = `<span style="color:#b3563b;">❌</span>`;
+                                    }
+                                });
+                            });
+                        }, 2000);
+                    });
                 }
             }
 
@@ -632,6 +685,20 @@
                     if (countSpan) countSpan.textContent = '0';
                 });
             }
+
+            // 回到前台时自检：若二维码图片被浏览器回收/解码失败，补渲染一次。
+            function ensureQrVisible() {
+                if (document.visibilityState === 'hidden' || !masterData.length) return;
+                const imgs = grid.querySelectorAll('img.qr-img');
+                const wraps = grid.querySelectorAll('.qr-canvas-wrap');
+                const broken = Array.from(imgs).some(img => img.complete && img.naturalWidth === 0);
+                const stuck = wraps.length > 0 && imgs.length === 0 &&
+                    grid.querySelector('.qr-canvas-wrap span') !== null;
+                if (broken || stuck) updateGridAndCount();
+            }
+            document.addEventListener('visibilitychange', ensureQrVisible);
+            window.addEventListener('pageshow', ensureQrVisible);
+            window.addEventListener('focus', ensureQrVisible);
 
             loadCSVData();
         })();
