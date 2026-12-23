@@ -15,7 +15,10 @@ input{flex:1;min-width:180px}
 .wrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;white-space:nowrap}
-th{background:#f3f4f6}
+th{background:#f3f4f6;cursor:pointer;user-select:none;-webkit-user-select:none}
+th:hover{background:#e8ebef}
+th .arrow{color:#999;font-size:11px;margin-left:4px}
+th.sorted .arrow{color:#222}
 td.wrap{white-space:pre-wrap;word-break:break-word;min-width:220px;max-width:420px}
 #toTop{display:flex;align-items:center;justify-content:center;padding:0;position:fixed;right:16px;bottom:20px;z-index:30;width:44px;height:44px;border:none;background:transparent;color:#222;font-size:20px;line-height:1;cursor:pointer;opacity:0;pointer-events:none;transition:opacity .2s}
 #toTop.show{opacity:.92;pointer-events:auto}
@@ -37,6 +40,7 @@ mark{background:#ffe58a;padding:0}
 <script>
 const LIMIT = 500;
 let fields = [], rows = [], datasetName = '';
+let sortCol = -1, sortDir = 1; // sortDir: 1 升序，-1 降序
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -76,6 +80,7 @@ async function loadIndex() {
 async function loadDataset(d) {
   const seq = ++loadSeq;
   datasetName = d.name;
+  sortCol = -1; sortDir = 1; // 切换数据集恢复原始顺序
   if (!rows.length) $('info').textContent = '加载中…';
   await swrText('datasets/' + encodeURIComponent(d.file), text => {
     if (seq !== loadSeq) return; // 已切换数据集，丢弃过期结果
@@ -93,18 +98,47 @@ function highlight(text, terms) {
   }
   return out;
 }
+function compareCell(a, b) {
+  const sa = a == null ? '' : String(a).trim();
+  const sb = b == null ? '' : String(b).trim();
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;  // 空值永远排最后，不随升/降翻转
+  if (!sb) return -1;
+  const na = Number(sa), nb = Number(sb);
+  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
+  return sa.localeCompare(sb, 'zh-CN', { numeric: true, sensitivity: 'base' });
+}
 function render() {
   const terms = $('q').value.trim().toLowerCase().split(/[\s&]+/).filter(Boolean);
   const hits = rows.filter(r => {
     const hay = r.join(' ').toLowerCase();
     return terms.every(t => hay.includes(t));
   });
-  $('thead').innerHTML = '<tr>' + fields.map(f=>`<th>${esc(f)}</th>`).join('') + '</tr>';
+  if (sortCol >= 0) hits.sort((a, b) => {
+    const ea = a[sortCol] == null || String(a[sortCol]).trim() === '';
+    const eb = b[sortCol] == null || String(b[sortCol]).trim() === '';
+    if (ea || eb) return compareCell(a[sortCol], b[sortCol]); // 空值沉底
+    return sortDir * compareCell(a[sortCol], b[sortCol]);
+  });
+  $('thead').innerHTML = '<tr>' + fields.map((f, i) => {
+    const sorted = i === sortCol;
+    const arrow = sorted ? (sortDir > 0 ? '▲' : '▼') : '⇅';
+    return `<th data-col="${i}" title="点击排序"${sorted ? ` class="sorted" aria-sort="${sortDir > 0 ? 'ascending' : 'descending'}"` : ''}>${esc(f)}<span class="arrow">${arrow}</span></th>`;
+  }).join('') + '</tr>';
   $('tbody').innerHTML = hits.slice(0, LIMIT).map(r =>
     '<tr>' + r.map(c=>`<td${String(c).includes('\n')||String(c).length>28?' class="wrap"':''}>${highlight(c, terms)}</td>`).join('') + '</tr>').join('');
   $('info').textContent = `${datasetName}：共 ${rows.length} 条，命中 ${hits.length} 条` +
+    (sortCol >= 0 ? `，按「${fields[sortCol]}」${sortDir > 0 ? '升序' : '降序'}` : '') +
     (hits.length > LIMIT ? `，仅显示前 ${LIMIT} 条，请缩小查找范围` : '');
 }
+$('thead').addEventListener('click', e => {
+  const th = e.target.closest('th[data-col]');
+  if (!th) return;
+  const col = +th.dataset.col;
+  if (col === sortCol) sortDir = -sortDir; // 再点同一列切换升/降
+  else { sortCol = col; sortDir = 1; }
+  render();
+});
 $('q').addEventListener('input', render);
 loadIndex().catch(e => $('info').textContent = '加载失败：' + e.message);
 const toTop = $('toTop');
