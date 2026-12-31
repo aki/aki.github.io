@@ -2,37 +2,47 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>宿舍计费</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; padding:8px; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
-         background:#eef2e9; color:#2f3d33; font-size:15px; }
-  h1 { font-size:17px; margin:0 0 6px; color:#3d5245; }
-  textarea, input { width:100%; padding:7px 8px; border:1px solid #b9c8b4; border-radius:8px;
-                   background:#fffdf8; color:#2f3d33; font-size:16px; }
-  textarea { min-height:64px; resize:vertical; line-height:1.5; }
-  #out { min-height:96px; }
-  button { padding:8px 14px; border:0; border-radius:8px; background:#3d5245; color:#fffdf8;
-           font-size:16px; cursor:pointer; }
+  html, body { height:100%; }
+  body { margin:0; padding:6px; display:flex; flex-direction:column; gap:5px;
+         min-height:100dvh; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:#eef2e9; color:#2f3d33; font-size:14px; }
+  h1 { font-size:15px; line-height:1.2; margin:0; color:#3d5245; }
+  textarea, input { width:100%; min-width:0; padding:5px 7px; border:1px solid #b9c8b4; border-radius:7px;
+                   background:#fffdf8; color:#2f3d33; font-size:15px; }
+  textarea { resize:none; line-height:1.4; }
+  #src { height:52px; flex:none; }
+  #out { flex:1 1 auto; min-height:54px; }
+  button { padding:6px 12px; border:0; border-radius:7px; background:#3d5245; color:#fffdf8;
+           font-size:15px; cursor:pointer; }
   button:active { opacity:.85; }
-  button.sub { background:#d6e0c9; color:#3d5245; padding:7px 12px; font-size:14px; }
-  .row { display:flex; gap:8px; align-items:center; margin:6px 0; }
+  button.sub { background:#d6e0c9; color:#3d5245; padding:5px 10px; font-size:13px; }
+  .row { display:flex; gap:6px; align-items:center; margin:0; flex:none; }
   .row .grow { flex:1; }
-  .cols { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
-  .panel { background:#fffdf8; border:1px solid #cfdcc8; border-radius:10px; padding:8px; }
-  .panel h2 { font-size:15px; margin:0 0 4px; color:#3d5245; text-align:center; }
-  .field { margin:5px 0; }
-  .field label { display:block; font-size:12px; color:#6b7d6e; margin-bottom:2px; }
-  .field input { padding:6px 8px; }
-  .settings { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
-  .settings .field { margin:0; }
-  .people { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:6px; }
-  .people .field { margin:0; }
-  #bill { width:100%; margin-top:8px; font-size:17px; padding:10px; }
-  #msg { min-height:18px; margin:4px 2px 0; font-size:14px; color:#6b7d6e; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:0; flex:none; }
+  .panel { background:#fffdf8; border:1px solid #cfdcc8; border-radius:9px; padding:6px; }
+  .panel h2 { font-size:14px; line-height:1.2; margin:0 0 3px; color:#3d5245; text-align:center; }
+  .panel .field { display:grid; grid-template-columns:52px 1fr; align-items:center; gap:4px; margin:3px 0; }
+  .field label { display:block; font-size:12px; line-height:1.2; color:#6b7d6e; margin-bottom:1px; white-space:nowrap; }
+  .panel .field label { margin:0; }
+  .field input { padding:5px 7px; }
+  .settings { display:grid; grid-template-columns:1.55fr .65fr .95fr .85fr .9fr; gap:5px; margin:0; flex:none; }
+  .settings .field, .people .field { margin:0; min-width:0; }
+  .settings input, .people input { font-size:14px; padding:5px 6px; }
+  .people { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin:0; flex:none; }
+  #bill { width:100%; margin:0; font-size:16px; padding:8px; flex:none; }
+  #msg { min-height:16px; margin:0 2px; font-size:13px; line-height:1.25; color:#6b7d6e; flex:none; }
   #msg.err { color:#b03a2e; }
-  .hint { font-size:13px; color:#6b7d6e; margin-top:6px; line-height:1.5; }
+  .hint { font-size:11px; color:#6b7d6e; margin:0; line-height:1.35; flex:none; }
+  @media (max-height:700px) {
+    body { gap:4px; padding:5px; }
+    #src { height:42px; }
+    #out { min-height:44px; }
+    .hint { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -48,7 +58,7 @@
 <div class="cols">
   <div class="panel">
     <h2>上月</h2>
-    <div class="field"><label>总表数（可写 495+59）</label><input id="prev_total" inputmode="decimal"></div>
+    <div class="field"><label>总表数</label><input id="prev_total" inputmode="decimal" placeholder="495+59"></div>
     <div class="field"><label>中卧表数</label><input id="prev_zhong" inputmode="decimal"></div>
     <div class="field"><label>厅卧表数</label><input id="prev_ting" inputmode="decimal"></div>
     <div class="field"><label>南主卧表数</label><input id="prev_nan" inputmode="decimal"></div>
@@ -67,9 +77,9 @@
 <div class="settings">
   <div class="field"><label>日期</label><input id="date" type="date"></div>
   <div class="field"><label>用电月份</label><input id="month" inputmode="numeric" placeholder="11"></div>
-  <div class="field"><label>水费充值（元）</label><input id="water" inputmode="decimal" value="0"></div>
-  <div class="field"><label>电价（元/度）</label><input id="price" inputmode="decimal" value="1"></div>
-  <div class="field"><label>燃气费缴款人</label><input id="gas" value="刘彰"></div>
+  <div class="field"><label>水费（元）</label><input id="water" inputmode="decimal" value="0"></div>
+  <div class="field"><label>电价</label><input id="price" inputmode="decimal" value="1"></div>
+  <div class="field"><label>燃气缴款</label><input id="gas" value="刘彰"></div>
 </div>
 <div class="people">
   <div class="field"><label>中卧人数</label><input id="people_zhong" inputmode="numeric" value="2"></div>
@@ -79,7 +89,7 @@
 </div>
 
 <button id="bill">计费</button>
-<div class="row" style="margin-top:8px">
+<div class="row">
   <span class="grow" style="color:#3d5245;font-weight:600">结果（发群里）</span>
   <button id="copyBtn" class="sub">复制</button>
 </div>
