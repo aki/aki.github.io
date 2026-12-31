@@ -48,19 +48,19 @@
 <div class="cols">
   <div class="panel">
     <h2>上月</h2>
-    <div class="field"><label>总表数（可写 495+59）</label><input id="prev_total" inputmode="decimal" placeholder="554"></div>
-    <div class="field"><label>中卧表数</label><input id="prev_zhong" inputmode="decimal" placeholder="687"></div>
-    <div class="field"><label>厅卧表数</label><input id="prev_ting" inputmode="decimal" placeholder="2609"></div>
-    <div class="field"><label>南主卧表数</label><input id="prev_nan" inputmode="decimal" placeholder="3329"></div>
-    <div class="field"><label>北次卧表数</label><input id="prev_bei" inputmode="decimal" placeholder="488"></div>
+    <div class="field"><label>总表数（可写 495+59）</label><input id="prev_total" inputmode="decimal"></div>
+    <div class="field"><label>中卧表数</label><input id="prev_zhong" inputmode="decimal"></div>
+    <div class="field"><label>厅卧表数</label><input id="prev_ting" inputmode="decimal"></div>
+    <div class="field"><label>南主卧表数</label><input id="prev_nan" inputmode="decimal"></div>
+    <div class="field"><label>北次卧表数</label><input id="prev_bei" inputmode="decimal"></div>
   </div>
   <div class="panel">
     <h2>本月</h2>
-    <div class="field"><label>总表剩余</label><input id="curr_total" inputmode="decimal" placeholder="34"></div>
-    <div class="field"><label>中卧表数</label><input id="curr_zhong" inputmode="decimal" placeholder="700"></div>
-    <div class="field"><label>厅卧表数</label><input id="curr_ting" inputmode="decimal" placeholder="2775"></div>
-    <div class="field"><label>南主卧表数</label><input id="curr_nan" inputmode="decimal" placeholder="3468"></div>
-    <div class="field"><label>北次卧表数</label><input id="curr_bei" inputmode="decimal" placeholder="505"></div>
+    <div class="field"><label>总表剩余</label><input id="curr_total" inputmode="decimal"></div>
+    <div class="field"><label>中卧表数</label><input id="curr_zhong" inputmode="decimal"></div>
+    <div class="field"><label>厅卧表数</label><input id="curr_ting" inputmode="decimal"></div>
+    <div class="field"><label>南主卧表数</label><input id="curr_nan" inputmode="decimal"></div>
+    <div class="field"><label>北次卧表数</label><input id="curr_bei" inputmode="decimal"></div>
   </div>
 </div>
 
@@ -84,7 +84,7 @@
   <button id="copyBtn" class="sub">复制</button>
 </div>
 <textarea id="out" placeholder="点「计费」后这里生成文字"></textarea>
-<div class="hint">数据自动存在本机浏览器，下次打开还在。下个月先点「本月 → 上月」，再填本月新表数；总表上月数如充了电费，写成「剩余+充值」，如 34+520。</div>
+<div class="hint">设置区的值存在本机浏览器，其余位置每次打开为空。下个月先点「本月 → 上月」，再填本月新表数；总表上月数如充了电费，写成「剩余+充值」，如 34+520。</div>
 
 <script>
 "use strict";
@@ -238,7 +238,10 @@ if (typeof document !== "undefined") {
     try {
       var data = JSON.parse(localStorage.getItem("dorm-billing") || "null");
       if (!data) return;
-      IDS.forEach(function (id) { if (data[id] != null && data[id] !== "") $(id).value = data[id]; });
+      // 只恢复设置区（日期/月份/水费/电价/燃气/人数），其余位置每次打开都为空
+      var KEEP = ["month", "water", "price", "gas"];
+      ROOMS.forEach(function (r) { KEEP.push("people_" + r.key); });
+      KEEP.forEach(function (id) { if (data[id] != null && data[id] !== "") $(id).value = data[id]; });
     } catch (e) {}
   }
   function gather() {
@@ -342,6 +345,7 @@ if (typeof document !== "undefined") {
   var now = new Date();
   $("date").value = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) +
                     "-" + ("0" + now.getDate()).slice(-2);
+  if (!$("month").value) $("month").value = now.getMonth() === 0 ? 12 : now.getMonth();
   $("parseBtn").addEventListener("click", doParse);
   $("bill").addEventListener("click", bill);
   $("rollBtn").addEventListener("click", roll);
