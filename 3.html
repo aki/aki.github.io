@@ -38,7 +38,7 @@
 <body>
 <h1>宿舍计费</h1>
 
-<textarea id="src" placeholder="把上次的计费文字粘贴到这里，点「识别」自动填入上月 / 本月表数"></textarea>
+<textarea id="src" placeholder="把上次的计费文字粘贴到这里，点「识别」只填上月表数，本月抄表后自己填"></textarea>
 <div class="row">
   <button id="parseBtn" class="grow">识别</button>
   <button id="rollBtn" class="sub" title="把本月表数移到上月，清空本月，填新表数">本月 → 上月</button>
@@ -283,31 +283,42 @@ if (typeof document !== "undefined") {
     return true;
   }
   function doParse() {
+    // 粘贴的是上次计费文字：只把上次的期末表数填到「上月」栏，
+    // 「本月」栏清空，等抄表后自己填。日期保持当天，用电月份顺延一个月。
     var text = $("src").value;
     if (!text.trim()) { msg("先把计费文字粘贴到上面的框里。", true); return; }
     var r = parseText(text);
     var got = [];
-    if (r.date) { $("date").value = r.date; got.push("日期"); }
-    if (r.month) { $("month").value = r.month; got.push("月份"); }
-    if (r.prevTotalExpr != null) { $("prev_total").value = r.prevTotalExpr; got.push("上月总表"); }
-    if (r.currTotal != null) { $("curr_total").value = r.currTotal; got.push("总表剩余"); }
+    if (r.month) {
+      $("month").value = (parseInt(r.month, 10) % 12) + 1;
+      got.push("月份");
+    }
+    if (r.currTotal != null) {
+      // 上月总表数 = 上次电费充值 + 上次总表剩余，如 495+59
+      $("prev_total").value = r.elecRecharge != null
+        ? fmt(r.elecRecharge) + "+" + fmt(r.currTotal)
+        : fmt(r.currTotal);
+      got.push("上月总表");
+    }
     ROOMS.forEach(function (room) {
       var d = r.rooms[room.key];
       if (!d) return;
-      if (d.prev != null) $("prev_" + room.key).value = d.prev;
-      if (d.curr != null) $("curr_" + room.key).value = d.curr;
+      if (d.curr != null) { $("prev_" + room.key).value = d.curr; got.push(room.name); }
       if (d.people != null) $("people_" + room.key).value = d.people;
-      if (d.prev != null || d.curr != null) got.push(room.name);
     });
-    if (r.water != null) { $("water").value = r.water; got.push("水费"); }
+    if (!got.length) { msg("没识别到表数，检查粘贴的文字。", true); return; }
+    // 本月留空抄表填，水费本月重新填
+    $("curr_total").value = "";
+    ROOMS.forEach(function (room) { $("curr_" + room.key).value = ""; });
+    $("water").value = 0;
+    $("out").value = "";
     if (r.gas) $("gas").value = r.gas;
     if (r.elecRecharge != null && r.prevTotal != null && r.currTotal != null &&
         r.prevTotal > r.currTotal) {
       $("price").value = fmt(r.elecRecharge / (r.prevTotal - r.currTotal));
     }
-    if (!got.length) { msg("没识别到表数，检查粘贴的文字。", true); return; }
     save();
-    if (!bill()) msg("已识别：" + got.join("、") + "。补齐缺的表数再点计费。");
+    msg("已填上月：" + got.join("、") + "。本月抄表后填右边，再点计费。");
   }
   function roll() {
     // 本月 → 上月：分表本月数变上月，总表剩余变上月总表数（充了电费自己改成 剩余+充值）
