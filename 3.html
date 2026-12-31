@@ -162,7 +162,8 @@ function compute(state) {
   });
   var publicUse = totalUse - subTotal;
   var elecCost = totalUse * state.price;
-  var publicPer = round1((state.water + publicUse * state.price) / peopleTotal);
+  // 每人平均分摊向上取整（1.1、1.3 都取 2），后面各房每人也按这个整值算
+  var publicPer = Math.ceil((state.water + publicUse * state.price) / peopleTotal - 1e-9);
   var perPerson = {};
   ROOMS.forEach(function (room) {
     var d = state.rooms[room.key];
