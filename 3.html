@@ -326,11 +326,10 @@ if (typeof document !== "undefined") {
   }
 
   restore();
-  if (!$("date").value) {
-    var now = new Date();
-    $("date").value = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) +
-                      "-" + ("0" + now.getDate()).slice(-2);
-  }
+  // 日期默认当天：每次打开都设为今天，不用上次存的旧日期
+  var now = new Date();
+  $("date").value = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) +
+                    "-" + ("0" + now.getDate()).slice(-2);
   $("parseBtn").addEventListener("click", doParse);
   $("bill").addEventListener("click", bill);
   $("rollBtn").addEventListener("click", roll);
