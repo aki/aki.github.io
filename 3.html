@@ -6,31 +6,31 @@
 <title>宿舍计费</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; padding:14px; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
-         background:#eef2e9; color:#2f3d33; font-size:16px; }
-  h1 { font-size:20px; margin:2px 0 12px; color:#3d5245; }
-  textarea, input { width:100%; padding:10px; border:1px solid #b9c8b4; border-radius:8px;
+  body { margin:0; padding:8px; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:#eef2e9; color:#2f3d33; font-size:15px; }
+  h1 { font-size:17px; margin:0 0 6px; color:#3d5245; }
+  textarea, input { width:100%; padding:7px 8px; border:1px solid #b9c8b4; border-radius:8px;
                    background:#fffdf8; color:#2f3d33; font-size:16px; }
-  textarea { min-height:96px; resize:vertical; line-height:1.5; }
-  #out { min-height:150px; }
-  button { padding:11px 18px; border:0; border-radius:8px; background:#3d5245; color:#fffdf8;
+  textarea { min-height:64px; resize:vertical; line-height:1.5; }
+  #out { min-height:96px; }
+  button { padding:8px 14px; border:0; border-radius:8px; background:#3d5245; color:#fffdf8;
            font-size:16px; cursor:pointer; }
   button:active { opacity:.85; }
-  button.sub { background:#d6e0c9; color:#3d5245; padding:9px 14px; font-size:15px; }
-  .row { display:flex; gap:10px; align-items:center; margin:10px 0; }
+  button.sub { background:#d6e0c9; color:#3d5245; padding:7px 12px; font-size:14px; }
+  .row { display:flex; gap:8px; align-items:center; margin:6px 0; }
   .row .grow { flex:1; }
-  .cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
-  .panel { background:#fffdf8; border:1px solid #cfdcc8; border-radius:10px; padding:10px; }
-  .panel h2 { font-size:16px; margin:0 0 8px; color:#3d5245; text-align:center; }
-  .field { margin:8px 0; }
-  .field label { display:block; font-size:13px; color:#6b7d6e; margin-bottom:3px; }
-  .field input { padding:9px; }
-  .settings { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:12px; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+  .panel { background:#fffdf8; border:1px solid #cfdcc8; border-radius:10px; padding:8px; }
+  .panel h2 { font-size:15px; margin:0 0 4px; color:#3d5245; text-align:center; }
+  .field { margin:5px 0; }
+  .field label { display:block; font-size:12px; color:#6b7d6e; margin-bottom:2px; }
+  .field input { padding:6px 8px; }
+  .settings { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
   .settings .field { margin:0; }
-  .people { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:8px; }
+  .people { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:6px; }
   .people .field { margin:0; }
-  #bill { width:100%; margin-top:14px; font-size:18px; padding:13px; }
-  #msg { min-height:22px; margin:8px 2px 0; font-size:14px; color:#6b7d6e; }
+  #bill { width:100%; margin-top:8px; font-size:17px; padding:10px; }
+  #msg { min-height:18px; margin:4px 2px 0; font-size:14px; color:#6b7d6e; }
   #msg.err { color:#b03a2e; }
   .hint { font-size:13px; color:#6b7d6e; margin-top:6px; line-height:1.5; }
 </style>
@@ -79,7 +79,7 @@
 </div>
 
 <button id="bill">计费</button>
-<div class="row" style="margin-top:12px">
+<div class="row" style="margin-top:8px">
   <span class="grow" style="color:#3d5245;font-weight:600">结果（发群里）</span>
   <button id="copyBtn" class="sub">复制</button>
 </div>
@@ -345,7 +345,7 @@ if (typeof document !== "undefined") {
   var now = new Date();
   $("date").value = now.getFullYear() + "-" + ("0" + (now.getMonth() + 1)).slice(-2) +
                     "-" + ("0" + now.getDate()).slice(-2);
-  if (!$("month").value) $("month").value = now.getMonth() === 0 ? 12 : now.getMonth();
+  $("month").value = now.getMonth() === 0 ? 12 : now.getMonth(); // 用电月份默认上月
   $("parseBtn").addEventListener("click", doParse);
   $("bill").addEventListener("click", bill);
   $("rollBtn").addEventListener("click", roll);
